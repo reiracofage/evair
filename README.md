@@ -13,7 +13,7 @@ Abra `index.html` no navegador. Não há dependências nem etapa de build.
 - **Enter** executa a linha
 - **↑ / ↓** navegam pelas linhas já digitadas
 - **Desfazer** (ou Ctrl+Z com a entrada vazia) volta uma linha
-- **Arraste** as caixas da memória com o mouse para reorganizar o desenho; as setas dos ponteiros acompanham. **Organizar** volta ao arranjo automático
+- **Arraste** as caixas da memória com o mouse para reorganizar o desenho; as setas dos ponteiros acompanham. **Reposicionar** volta ao arranjo automático
 
 ## O que já funciona
 
