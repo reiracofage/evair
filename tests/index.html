@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>movibes · testes do interpretador</title>
+  <style>
+    body { font: 14px/1.5 ui-monospace, monospace; background: #fff; color: #111; padding: 16px; }
+    .ok { color: #15803d; } .fail { color: #b91c1c; font-weight: bold; }
+    #summary { font-size: 20px; font-weight: bold; margin-bottom: 12px; }
+  </style>
+</head>
+<body>
+  <div id="summary"></div>
+  <ol id="out"></ol>
+  <script src="../js/interpreter.js"></script>
+  <script>
+    const C = window.CMem;
+
+    /** Executa as linhas e devolve { state, last } ou lança se alguma falhar. */
+    function run(lines) {
+      let state = C.createState();
+      let last;
+      for (const line of lines) {
+        last = C.runLine(state, line);
+        if (!last.ok) throw new Error(`"${line}": ${last.error}`);
+        state = last.state;
+      }
+      return { state, last };
+    }
+    const val = (state, name, i = 0) => state.vars.find((v) => v.name === name).values[i];
+    const fails = (lines, bad, fragment) => {
+      const { state } = run(lines);
+      const r = C.runLine(state, bad);
+      if (r.ok) throw new Error(`deveria falhar: "${bad}"`);
+      if (fragment && !r.error.includes(fragment)) throw new Error(`mensagem inesperada: ${r.error}`);
+    };
+    const eq = (a, b) => { if (a !== b) throw new Error(`esperava ${JSON.stringify(b)}, veio ${JSON.stringify(a)}`); };
+
+    const tests = {
+      'declaração com valor'() {
+        const { state, last } = run(['int evair = 42;']);
+        eq(val(state, 'evair'), 42);
+        eq(last.created.join(), 'evair');
+      },
+      'declaração sem valor guarda lixo'() {
+        eq(val(run(['int x;']).state, 'x'), undefined);
+      },
+      'várias declarações na mesma linha'() {
+        const { state } = run(['int a = 1, b = a + 1, c;']);
+        eq(val(state, 'b'), 2);
+        eq(val(state, 'c'), undefined);
+      },
+      'atribuição marca a célula alterada'() {
+        const { state, last } = run(['int x = 1;', 'x = x * 10 + 2;']);
+        eq(val(state, 'x'), 12);
+        eq(last.changed.join(), 'x');
+      },
+      'divisão inteira e real'() {
+        const { state } = run(['int a = 7 / 2;', 'double b = 7 / 2.0;', 'int c = -7 % 3;']);
+        eq(val(state, 'a'), 3);
+        eq(val(state, 'b'), 3.5);
+        eq(val(state, 'c'), -1);
+      },
+      'estouro de int e char'() {
+        const { state } = run(['int a = 2147483647;', 'a++;', 'char c = 200;', 'unsigned char u = -1;']);
+        eq(val(state, 'a'), -2147483648);
+        eq(val(state, 'c'), -56);
+        eq(val(state, 'u'), 255);
+      },
+      'char e formatação'() {
+        const { state } = run(["char letra = 'A';", 'letra = letra + 1;']);
+        eq(val(state, 'letra'), 66);
+        const v = state.vars[0];
+        eq(C.formatValue(state, v.values[0], v.type).text, "'B'");
+      },
+      'float arredonda'() {
+        const { state } = run(['float f = 3.14;']);
+        const v = state.vars[0];
+        eq(C.formatValue(state, v.values[0], v.type).text, '3.14');
+      },
+      'compostos e incrementos'() {
+        const { state } = run(['int x = 5;', 'x += 3;', 'x <<= 1;', 'int y = x++;', 'int z = --x;']);
+        eq(val(state, 'x'), 16);
+        eq(val(state, 'y'), 16);
+        eq(val(state, 'z'), 16);
+      },
+      'ponteiros: & e *'() {
+        const { state, last } = run(['int evair = 42;', 'int *p = &evair;', '*p = 7;']);
+        eq(val(state, 'evair'), 7);
+        eq(val(state, 'p'), state.vars[0].addr);
+        eq(last.changed.join(), 'evair');
+        const p = state.vars[1];
+        eq(C.formatValue(state, p.values[0], p.type).target, 'evair');
+      },
+      'ponteiro para ponteiro'() {
+        const { state } = run(['int x = 1;', 'int *p = &x;', 'int **pp = &p;', '**pp = 9;']);
+        eq(val(state, 'x'), 9);
+      },
+      'arrays'() {
+        const { state } = run(['int v[3] = {10, 20};', 'v[2] = v[0] + v[1];']);
+        eq(state.vars[0].values.join(), '10,20,30');
+      },
+      'array sem tamanho e texto'() {
+        const { state } = run(['int v[] = {1, 2, 3, 4};', 'char nome[] = "Ana";']);
+        eq(state.vars[0].values.length, 4);
+        eq(state.vars[1].values.join(), '65,110,97,0');
+      },
+      'aritmética de ponteiros'() {
+        const { state } = run(['int v[3] = {1, 2, 3};', 'int *p = v;', 'p = p + 2;', '*p = 99;', 'int d = p - v;', 'p[-1] = 5;']);
+        eq(state.vars[0].values.join(), '1,5,99');
+        eq(val(state, 'd'), 2);
+      },
+      'endereços alinhados e crescentes'() {
+        const { state } = run(['char c;', 'int i;', 'double d;']);
+        eq(state.vars[1].addr % 4, 0);
+        eq(state.vars[2].addr % 8, 0);
+        if (!(state.vars[0].addr < state.vars[1].addr && state.vars[1].addr < state.vars[2].addr)) throw new Error('endereços fora de ordem');
+      },
+      'sizeof e cast'() {
+        const { state } = run(['double d = 9.99;', 'int a = sizeof(d);', 'int b = (int)d;', 'int v[5];', 'int n = sizeof v / sizeof(int);']);
+        eq(val(state, 'a'), 8);
+        eq(val(state, 'b'), 9);
+        eq(val(state, 'n'), 5);
+      },
+      'linhas sem efeito são aceitas'() {
+        for (const l of ['#include <stdio.h>', 'int main() {', 'int main(void)', '}', 'return 0;', '   ', '// comentário']) {
+          const r = C.runLine(C.createState(), l);
+          if (!r.ok) throw new Error(`"${l}": ${r.error}`);
+        }
+      },
+      'bool guarda true ou false'() {
+        const { state } = run(['bool a = true;', 'bool b = false;', 'bool c = 1;', 'bool d = 0;', '_Bool e = 3 > 2;', 'int n = a + a;', 'bool f = (bool)42;']);
+        eq(['a', 'b', 'c', 'd', 'e', 'f'].map((x) => val(state, x)).join(), '1,0,1,0,1,1');
+        eq(val(state, 'n'), 2);
+        const v = state.vars[1];
+        eq(C.formatValue(state, v.values[0], v.type).text, 'false');
+        eq(C.sizeOf(v.type), 1);
+      },
+      'bool em array e ponteiro'() {
+        const { state } = run(['bool f[3] = {true, 0, 1};', 'bool *p = &f[1];', '*p = !*p;']);
+        eq(state.vars[0].values.join(), '1,1,1');
+      },
+      'erro: bool recebendo 42'() { fails([], 'bool c = 42;', 'só aceita true, false, 0 ou 1 (recebeu 42)'); },
+      'erro: bool recebendo real'() { fails([], 'bool c = 0.5;', 'recebeu 0.5'); },
+      'erro: bool com ++ passa de 1'() { fails(['bool b = true;'], 'b++;', 'só aceita'); },
+      'erro: bool em array'() { fails([], 'bool f[2] = {1, 7};', 'f[1] é bool'); },
+      'erro: true não pode ser nome'() { fails([], 'int true = 1;', 'reservada'); },
+      'erro: unsigned bool'() { fails([], 'unsigned bool b;', 'não existe'); },
+      'erro: falta ;'() { fails([], 'int x = 1', "';'"); },
+      'erro: variável não declarada'() { fails([], 'x = 1;', 'não foi declarada'); },
+      'erro: redeclaração'() { fails(['int x;'], 'int x = 2;', 'já foi declarada'); },
+      'erro: leitura de lixo'() { fails(['int x;'], 'int y = x;', 'lixo'); },
+      'erro: divisão por zero'() { fails(['int x = 0;'], 'int y = 1 / x;', 'divisão por zero'); },
+      'erro: índice fora do array'() { fails(['int v[3];'], 'v[3] = 1;', 'fora dos limites'); },
+      'erro: ponteiro NULL'() { fails(['int *p = NULL;'], '*p = 1;', 'NULL'); },
+      'erro: tipos incompatíveis'() { fails(['char c;'], 'int *p = &c;', 'incompatíveis'); },
+      'erro: int recebendo endereço'() { fails(['int x;'], 'int y = &x;', 'endereços'); },
+      'erro: if não suportado'() { fails([], 'if (1) x = 2;', 'ainda não é suportado'); },
+      'erro não altera o estado'() {
+        const { state } = run(['int x = 1;']);
+        const r = C.runLine(state, 'x = 5; y = 2;');
+        eq(r.ok, false);
+        eq(val(state, 'x'), 1);
+      },
+    };
+
+    let passed = 0;
+    const out = document.getElementById('out');
+    for (const [name, fn] of Object.entries(tests)) {
+      const li = document.createElement('li');
+      try {
+        fn();
+        passed++;
+        li.className = 'ok';
+        li.textContent = '✓ ' + name;
+      } catch (e) {
+        li.className = 'fail';
+        li.textContent = '✗ ' + name + ' — ' + e.message;
+      }
+      out.append(li);
+    }
+    const total = Object.keys(tests).length;
+    const summary = document.getElementById('summary');
+    summary.textContent = `${passed}/${total} testes passaram`;
+    summary.className = passed === total ? 'ok' : 'fail';
+    document.title = `${passed}/${total}`;
+  </script>
+</body>
+</html>

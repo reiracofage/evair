@@ -1,0 +1,817 @@
+/*
+ * Interpretador de um subconjunto de C, pensado para visualizar a memória.
+ *
+ * Suporta, uma linha por vez:
+ *   - declarações: bool, char, short, int, long, float, double (signed/unsigned),
+ *     ponteiros (int *p), arrays de uma dimensão (int v[3] = {1, 2, 3}),
+ *     arrays de char inicializados com texto (char nome[] = "Ana")
+ *   - atribuições (=, +=, -=, *=, /=, %=, &=, |=, ^=, <<=, >>=), ++ e --
+ *   - expressões com operadores aritméticos, lógicos, bit a bit,
+ *     comparações, ternário, casts, sizeof, & (endereço) e * (conteúdo)
+ *
+ * O estado da memória é um objeto simples: { vars: [...], nextAddr }.
+ * runLine() nunca altera o estado recebido: devolve um novo estado, ou um erro.
+ */
+(function (root) {
+  'use strict';
+
+  class CError extends Error {
+    constructor(message, col) {
+      super(message);
+      this.col = col;
+    }
+  }
+
+  // ---------------------------------------------------------------- tipos
+
+  const BASE = {
+    bool: { size: 1, float: false, bits: 1 },
+    char: { size: 1, float: false, bits: 8 },
+    short: { size: 2, float: false, bits: 16 },
+    int: { size: 4, float: false, bits: 32 },
+    long: { size: 8, float: false, bits: 64 },
+    float: { size: 4, float: true },
+    double: { size: 8, float: true },
+  };
+  const POINTER_SIZE = 8;
+
+  const TYPE_WORDS = new Set([
+    'bool', '_Bool', 'char', 'short', 'int', 'long', 'float', 'double', 'unsigned', 'signed', 'const',
+  ]);
+  const KEYWORDS = new Set([
+    ...TYPE_WORDS, 'void', 'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default',
+    'break', 'continue', 'return', 'goto', 'struct', 'union', 'enum', 'typedef', 'static',
+    'extern', 'register', 'volatile', 'sizeof', 'auto', 'true', 'false',
+  ]);
+  const CONTROL = new Set(['if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default', 'break', 'continue', 'goto']);
+
+  const INT_T = { base: 'int', unsigned: false, ptr: 0 };
+  const LONG_T = { base: 'long', unsigned: false, ptr: 0 };
+  const SIZE_T = { base: 'long', unsigned: true, ptr: 0 };
+  const FLOAT_T = { base: 'float', unsigned: false, ptr: 0 };
+  const DOUBLE_T = { base: 'double', unsigned: false, ptr: 0 };
+
+  const isPtr = (t) => t.ptr > 0;
+  const isFloatT = (t) => t.ptr === 0 && BASE[t.base].float;
+  const sizeOf = (t) => (t.ptr > 0 ? POINTER_SIZE : BASE[t.base].size);
+  const pointee = (t) => ({ ...t, ptr: t.ptr - 1 });
+  const pointerTo = (t) => ({ ...t, ptr: t.ptr + 1 });
+  const sameType = (a, b) => a.base === b.base && a.ptr === b.ptr;
+
+  function typeName(t) {
+    return (t.unsigned ? 'unsigned ' : '') + t.base + '*'.repeat(t.ptr);
+  }
+
+  /** Converte um número para o que caberia de fato numa variável do tipo t. */
+  function convert(v, t) {
+    if (t.ptr > 0) return Math.trunc(v);
+    const b = BASE[t.base];
+    if (b.float) return t.base === 'float' ? Math.fround(v) : v;
+    if (t.base === 'bool') return v === 0 ? 0 : 1; // usado pelo cast explícito (bool)x
+    if (!Number.isFinite(v)) return 0;
+    let n = Math.trunc(v);
+    if (b.bits >= 64) return n; // simplificação: long sem estouro
+    const mod = 2 ** b.bits;
+    n = ((n % mod) + mod) % mod;
+    if (!t.unsigned && n >= mod / 2) n -= mod;
+    return n;
+  }
+
+  const RANK = { bool: 0, char: 0, short: 0, int: 1, long: 2 };
+
+  /** Tipo resultante de uma operação aritmética entre a e b. */
+  function arithType(a, b) {
+    if (a.base === 'double' || b.base === 'double') return DOUBLE_T;
+    if (a.base === 'float' || b.base === 'float') return FLOAT_T;
+    const base = RANK[a.base] === 2 || RANK[b.base] === 2 ? 'long' : 'int';
+    const r = RANK[base];
+    const unsigned = (a.unsigned && RANK[a.base] >= r) || (b.unsigned && RANK[b.base] >= r);
+    return { base, unsigned, ptr: 0 };
+  }
+
+  function promote(t) {
+    if (isFloatT(t)) return t;
+    return RANK[t.base] === 0 ? INT_T : t;
+  }
+
+  function hex(n) {
+    return '0x' + n.toString(16);
+  }
+
+  // ---------------------------------------------------------------- léxico
+
+  const PUNCT = [
+    '<<=', '>>=', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '==', '!=', '<=',
+    '>=', '&&', '||', '<<', '>>', '->', '+', '-', '*', '/', '%', '=', '<', '>', '!', '&', '|',
+    '^', '~', '(', ')', '[', ']', '{', '}', ';', ',', '?', ':', '.',
+  ];
+  const ESC = { n: '\n', t: '\t', r: '\r', 0: '\0', '\\': '\\', "'": "'", '"': '"', a: '\x07', b: '\b', f: '\f', v: '\v' };
+
+  function tokenize(src) {
+    const toks = [];
+    let i = 0;
+
+    function escape() {
+      const c = src[i + 1];
+      if (c === undefined) throw new CError('barra invertida \\ sem continuação', i);
+      if (!(c in ESC)) throw new CError(`sequência de escape desconhecida '\\${c}'`, i);
+      i += 2;
+      return ESC[c];
+    }
+
+    while (i < src.length) {
+      const c = src[i];
+      const start = i;
+      if (/\s/.test(c)) { i++; continue; }
+      if (src.startsWith('//', i)) break;
+      if (src.startsWith('/*', i)) {
+        const end = src.indexOf('*/', i + 2);
+        if (end < 0) throw new CError('comentário /* sem o */ de fechamento', i);
+        i = end + 2;
+        continue;
+      }
+      if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(src[i + 1] || ''))) {
+        const rest = src.slice(i);
+        let m = /^0[xX][0-9a-fA-F]+[uUlL]*/.exec(rest);
+        if (m) {
+          toks.push({ k: 'num', v: parseInt(m[0].replace(/[uUlL]+$/, ''), 16), isFloat: false, pos: start });
+          i += m[0].length;
+          continue;
+        }
+        m = /^(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?([fFuUlL]*)/.exec(rest);
+        const body = m[1] + (m[2] || '');
+        toks.push({
+          k: 'num',
+          v: Number(body),
+          isFloat: /[.eE]/.test(body),
+          isF: /[fF]/.test(m[3]),
+          pos: start,
+        });
+        i += m[0].length;
+        if (/[A-Za-z_]/.test(src[i] || '')) throw new CError('número mal escrito', start);
+        continue;
+      }
+      if (/[A-Za-z_]/.test(c)) {
+        const m = /^[A-Za-z_]\w*/.exec(src.slice(i));
+        toks.push({ k: 'id', v: m[0], pos: start });
+        i += m[0].length;
+        continue;
+      }
+      if (c === "'") {
+        i++;
+        let ch;
+        if (src[i] === '\\') ch = escape();
+        else if (src[i] === undefined || src[i] === "'") throw new CError("caractere vazio ''", start);
+        else ch = src[i++];
+        if (src[i] !== "'") throw new CError("faltou fechar o caractere com '", start);
+        i++;
+        toks.push({ k: 'char', v: ch.charCodeAt(0), pos: start });
+        continue;
+      }
+      if (c === '"') {
+        i++;
+        let s = '';
+        while (i < src.length && src[i] !== '"') {
+          if (src[i] === '\\') s += escape();
+          else s += src[i++];
+        }
+        if (i >= src.length) throw new CError('faltou fechar o texto com "', start);
+        i++;
+        toks.push({ k: 'str', v: s, pos: start });
+        continue;
+      }
+      const p = PUNCT.find((p) => src.startsWith(p, i));
+      if (!p) throw new CError(`caractere inesperado '${c}'`, i);
+      toks.push({ k: 'op', v: p, pos: start });
+      i += p.length;
+    }
+    toks.push({ k: 'eof', v: '', pos: src.length });
+    return toks;
+  }
+
+  // ---------------------------------------------------------------- sintaxe
+
+  const ASSIGN_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=']);
+  const LEVELS = [
+    ['||'], ['&&'], ['|'], ['^'], ['&'], ['==', '!='], ['<', '<=', '>', '>='], ['<<', '>>'],
+    ['+', '-'], ['*', '/', '%'],
+  ];
+
+  class Parser {
+    constructor(toks) {
+      this.t = toks;
+      this.i = 0;
+    }
+    peek(o = 0) { return this.t[Math.min(this.i + o, this.t.length - 1)]; }
+    next() {
+      const t = this.t[this.i];
+      if (t.k !== 'eof') this.i++;
+      return t;
+    }
+    is(v) {
+      const t = this.peek();
+      return (t.k === 'op' || t.k === 'id') && t.v === v;
+    }
+    accept(v) { return this.is(v) ? this.next() : null; }
+    expect(v, msg) {
+      if (!this.is(v)) throw new CError(msg || `esperava '${v}'`, this.peek().pos);
+      return this.next();
+    }
+    isTypeAt(o = 0) {
+      const t = this.peek(o);
+      return t.k === 'id' && (TYPE_WORDS.has(t.v) || t.v === 'void');
+    }
+
+    parseProgram() {
+      const stmts = [];
+      while (this.peek().k !== 'eof') stmts.push(this.parseStatement());
+      return stmts;
+    }
+
+    parseStatement() {
+      const t = this.peek();
+      if (this.accept(';')) return { k: 'empty' };
+      if (t.k === 'id' && CONTROL.has(t.v)) {
+        throw new CError(`'${t.v}' ainda não é suportado: por enquanto, digite declarações e atribuições`, t.pos);
+      }
+      if (t.k === 'id' && ['struct', 'union', 'enum', 'typedef'].includes(t.v)) {
+        throw new CError(`'${t.v}' ainda não é suportado`, t.pos);
+      }
+      if (t.k === 'id' && ['static', 'extern', 'register', 'volatile', 'auto'].includes(t.v)) {
+        throw new CError(`o modificador '${t.v}' ainda não é suportado`, t.pos);
+      }
+      if (this.isTypeAt()) return this.parseDeclaration();
+      if (t.k === 'id' && this.peek(1).k === 'id' && !KEYWORDS.has(this.peek(1).v)) {
+        throw new CError(`tipo desconhecido '${t.v}'`, t.pos);
+      }
+      const e = this.parseExpr();
+      this.expect(';', "faltou o ';' no fim da instrução");
+      return { k: 'expr', e };
+    }
+
+    parseBaseType() {
+      const first = this.peek();
+      if (first.v === 'void') throw new CError("o tipo 'void' ainda não é suportado", first.pos);
+      const words = [];
+      while (this.isTypeAt()) {
+        const w = this.next();
+        if (w.v === 'void') throw new CError("o tipo 'void' ainda não é suportado", w.pos);
+        words.push(w.v);
+      }
+      const unsigned = words.includes('unsigned');
+      const w = words.filter((x) => x !== 'unsigned' && x !== 'signed' && x !== 'const');
+      let base = 'int';
+      for (const b of ['bool', 'char', 'short', 'double', 'float', 'long']) {
+        if (w.includes(b) || (b === 'bool' && w.includes('_Bool'))) { base = b; break; }
+      }
+      if (unsigned && (BASE[base].float || base === 'bool')) {
+        throw new CError(`'unsigned ${base}' não existe em C`, first.pos);
+      }
+      return { base, unsigned, ptr: 0 };
+    }
+
+    parseDeclaration() {
+      const base = this.parseBaseType();
+      const decls = [];
+      do {
+        let ptr = 0;
+        while (this.accept('*')) {
+          ptr++;
+          this.accept('const');
+        }
+        const nameTok = this.peek();
+        if (nameTok.k !== 'id') throw new CError('esperava o nome da variável', nameTok.pos);
+        if (KEYWORDS.has(nameTok.v)) {
+          throw new CError(`'${nameTok.v}' é uma palavra reservada e não pode ser nome de variável`, nameTok.pos);
+        }
+        this.next();
+        if (this.is('(')) throw new CError('funções ainda não são suportadas', this.peek().pos);
+        let isArray = false;
+        let arrayLen = null;
+        if (this.accept('[')) {
+          isArray = true;
+          if (!this.is(']')) arrayLen = this.parseExpr();
+          this.expect(']');
+          if (this.is('[')) throw new CError('arrays de várias dimensões ainda não são suportados', this.peek().pos);
+        }
+        let init = null;
+        if (this.accept('=')) init = this.is('{') ? this.parseInitList() : this.parseAssign();
+        decls.push({ name: nameTok.v, type: { ...base, ptr }, isArray, arrayLen, init, pos: nameTok.pos });
+      } while (this.accept(','));
+      this.expect(';', "faltou o ';' no fim da declaração");
+      return { k: 'decl', decls };
+    }
+
+    parseInitList() {
+      const open = this.expect('{');
+      const items = [];
+      while (!this.is('}')) {
+        if (this.is('{')) throw new CError('chaves dentro de chaves ainda não são suportadas', this.peek().pos);
+        items.push(this.parseAssign());
+        if (!this.accept(',')) break;
+      }
+      this.expect('}', "faltou fechar a lista com '}'");
+      return { k: 'list', items, pos: open.pos };
+    }
+
+    parseExpr() {
+      const e = this.parseAssign();
+      if (this.is(',')) throw new CError('o operador vírgula ainda não é suportado', this.peek().pos);
+      return e;
+    }
+
+    parseAssign() {
+      const lhs = this.parseTernary();
+      const t = this.peek();
+      if (t.k === 'op' && ASSIGN_OPS.has(t.v)) {
+        this.next();
+        return { k: 'assign', op: t.v, lhs, rhs: this.parseAssign(), pos: t.pos };
+      }
+      return lhs;
+    }
+
+    parseTernary() {
+      const c = this.parseBin(0);
+      const q = this.accept('?');
+      if (!q) return c;
+      const a = this.parseAssign();
+      this.expect(':');
+      const b = this.parseTernary();
+      return { k: 'cond', c, a, b, pos: q.pos };
+    }
+
+    parseBin(level) {
+      if (level === LEVELS.length) return this.parseUnary();
+      let l = this.parseBin(level + 1);
+      for (;;) {
+        const t = this.peek();
+        if (t.k !== 'op' || !LEVELS[level].includes(t.v)) return l;
+        this.next();
+        l = { k: 'bin', op: t.v, l, r: this.parseBin(level + 1), pos: t.pos };
+      }
+    }
+
+    parseTypeName() {
+      const type = this.parseBaseType();
+      while (this.accept('*')) type.ptr++;
+      return type;
+    }
+
+    parseUnary() {
+      const t = this.peek();
+      if (t.k === 'op') {
+        if (['-', '+', '!', '~', '*', '&'].includes(t.v)) {
+          this.next();
+          return { k: 'unary', op: t.v, e: this.parseUnary(), pos: t.pos };
+        }
+        if (t.v === '++' || t.v === '--') {
+          this.next();
+          return { k: 'preinc', op: t.v, e: this.parseUnary(), pos: t.pos };
+        }
+        if (t.v === '(' && this.isTypeAt(1)) {
+          this.next();
+          const type = this.parseTypeName();
+          this.expect(')');
+          return { k: 'cast', type, e: this.parseUnary(), pos: t.pos };
+        }
+      }
+      if (t.k === 'id' && t.v === 'sizeof') {
+        this.next();
+        if (this.is('(') && this.isTypeAt(1)) {
+          this.next();
+          const type = this.parseTypeName();
+          this.expect(')');
+          return { k: 'sizeofType', type, pos: t.pos };
+        }
+        return { k: 'sizeofExpr', e: this.parseUnary(), pos: t.pos };
+      }
+      return this.parsePostfix();
+    }
+
+    parsePostfix() {
+      let e = this.parsePrimary();
+      for (;;) {
+        const t = this.peek();
+        if (this.accept('[')) {
+          const i = this.parseExpr();
+          this.expect(']');
+          e = { k: 'index', a: e, i, pos: t.pos };
+        } else if (t.k === 'op' && (t.v === '++' || t.v === '--')) {
+          this.next();
+          e = { k: 'postinc', op: t.v, e, pos: t.pos };
+        } else if (this.is('(')) {
+          throw new CError('chamadas de função ainda não são suportadas', t.pos);
+        } else if (this.is('.') || this.is('->')) {
+          throw new CError('structs ainda não são suportadas', t.pos);
+        } else {
+          return e;
+        }
+      }
+    }
+
+    parsePrimary() {
+      const t = this.next();
+      if (t.k === 'num') return { k: 'num', v: t.v, isFloat: t.isFloat, isF: t.isF, pos: t.pos };
+      if (t.k === 'char') return { k: 'num', v: t.v, isFloat: false, pos: t.pos };
+      if (t.k === 'str') return { k: 'str', v: t.v, pos: t.pos };
+      if (t.k === 'id') {
+        if (t.v === 'true' || t.v === 'false') return { k: 'num', v: t.v === 'true' ? 1 : 0, isFloat: false, pos: t.pos };
+        if (KEYWORDS.has(t.v)) throw new CError(`não esperava '${t.v}' aqui`, t.pos);
+        return { k: 'var', name: t.v, pos: t.pos };
+      }
+      if (t.k === 'op' && t.v === '(') {
+        const e = this.parseExpr();
+        this.expect(')', "faltou fechar o parêntese com ')'");
+        return e;
+      }
+      if (t.k === 'eof') throw new CError('a expressão está incompleta', t.pos);
+      throw new CError(`não esperava '${t.v}' aqui`, t.pos);
+    }
+  }
+
+  // ---------------------------------------------------------------- memória
+
+  const STACK_START = 0x1000;
+  const MAX_ARRAY = 64;
+
+  function createState() {
+    return { vars: [], nextAddr: STACK_START };
+  }
+
+  function cloneState(s) {
+    return {
+      vars: s.vars.map((v) => ({ ...v, type: { ...v.type }, values: [...v.values] })),
+      nextAddr: s.nextAddr,
+    };
+  }
+
+  /** A célula (variável + índice) que começa exatamente no endereço addr. */
+  function cellAt(state, addr) {
+    for (const v of state.vars) {
+      const es = sizeOf(v.type);
+      const off = addr - v.addr;
+      if (off >= 0 && off < es * v.values.length && off % es === 0) return { v, idx: off / es };
+    }
+    return null;
+  }
+
+  function cellName(c) {
+    return c.v.isArray ? `${c.v.name}[${c.idx}]` : c.v.name;
+  }
+
+  // ---------------------------------------------------------------- execução
+
+  class Exec {
+    constructor(state) {
+      this.s = state;
+      this.changed = new Set();
+      this.created = new Set();
+    }
+
+    find(name, pos) {
+      const v = this.s.vars.find((v) => v.name === name);
+      if (!v) throw new CError(`a variável '${name}' não foi declarada`, pos);
+      return v;
+    }
+
+    read(cell, pos) {
+      const val = cell.v.values[cell.idx];
+      if (val === undefined) {
+        throw new CError(`${cellName(cell)} ainda não recebeu um valor (contém lixo de memória)`, pos);
+      }
+      return val;
+    }
+
+    assignCell(cell, r, pos) {
+      const target = cell.v.type;
+      if (isPtr(target)) {
+        if (isPtr(r.t)) {
+          if (!sameType(r.t, target)) {
+            throw new CError(`tipos incompatíveis: ${cellName(cell)} é ${typeName(target)}, mas o valor é ${typeName(r.t)}`, pos);
+          }
+        } else if (r.v !== 0 || isFloatT(r.t)) {
+          throw new CError(`${cellName(cell)} é um ponteiro: ele guarda endereços, como &variavel`, pos);
+        }
+      } else if (isPtr(r.t)) {
+        throw new CError(`${cellName(cell)} é ${typeName(target)} e não guarda endereços (${typeName(r.t)}). Faltou um * ?`, pos);
+      } else if (target.base === 'bool' && r.v !== 0 && r.v !== 1) {
+        // Em C, qualquer valor diferente de zero viraria true; aqui o bool é estrito.
+        const shown = isFloatT(r.t) ? formatFloat(r.v, r.t.base) : String(r.v);
+        throw new CError(`${cellName(cell)} é bool: só aceita true, false, 0 ou 1 (recebeu ${shown})`, pos);
+      }
+      cell.v.values[cell.idx] = convert(r.v, target);
+      this.changed.add(cellName(cell));
+    }
+
+    exec(stmt) {
+      if (stmt.k === 'decl') stmt.decls.forEach((d) => this.declare(d));
+      else if (stmt.k === 'expr') this.eval(stmt.e);
+    }
+
+    declare(d) {
+      if (this.s.vars.some((v) => v.name === d.name)) {
+        throw new CError(`a variável '${d.name}' já foi declarada`, d.pos);
+      }
+      let len = 1;
+      if (d.isArray) {
+        if (d.arrayLen) {
+          const r = this.eval(d.arrayLen);
+          if (isPtr(r.t) || isFloatT(r.t)) throw new CError('o tamanho do array precisa ser um inteiro', d.pos);
+          len = r.v;
+        } else if (d.init && d.init.k === 'list') {
+          len = d.init.items.length;
+        } else if (d.init && d.init.k === 'str') {
+          len = d.init.v.length + 1;
+        } else {
+          throw new CError(`informe o tamanho do array '${d.name}', como ${d.name}[3]`, d.pos);
+        }
+        if (len <= 0) throw new CError('o tamanho do array precisa ser maior que zero', d.pos);
+        if (len > MAX_ARRAY) throw new CError(`use arrays de até ${MAX_ARRAY} posições, para caber na tela`, d.pos);
+      }
+
+      const es = sizeOf(d.type);
+      const addr = Math.ceil(this.s.nextAddr / es) * es; // alinhamento
+      const v = { name: d.name, type: d.type, isArray: d.isArray, addr, values: new Array(len).fill(undefined) };
+      this.s.vars.push(v);
+      this.s.nextAddr = addr + es * len;
+      this.created.add(d.name);
+
+      const init = d.init;
+      if (!init) return;
+      if (d.isArray) {
+        if (init.k === 'list') {
+          if (init.items.length > len) throw new CError(`valores demais para ${d.name}[${len}]`, init.pos);
+          for (let i = 0; i < len; i++) {
+            const r = i < init.items.length ? this.eval(init.items[i]) : { v: 0, t: INT_T };
+            this.assignCell({ v, idx: i }, r, d.pos);
+          }
+        } else if (init.k === 'str') {
+          if (d.type.base !== 'char' || d.type.ptr) {
+            throw new CError('texto entre aspas só inicializa arrays de char', init.pos);
+          }
+          if (init.v.length > len) throw new CError(`o texto não cabe em ${d.name}[${len}]`, init.pos);
+          for (let i = 0; i < len; i++) {
+            v.values[i] = i < init.v.length ? convert(init.v.charCodeAt(i), d.type) : 0;
+          }
+        } else {
+          throw new CError(`use { ... } para inicializar o array ${d.name}`, d.pos);
+        }
+      } else {
+        let e = init;
+        if (init.k === 'list') {
+          if (init.items.length !== 1) throw new CError(`${d.name} não é um array: use um único valor`, init.pos);
+          e = init.items[0];
+        }
+        this.assignCell({ v, idx: 0 }, this.eval(e), d.pos);
+      }
+    }
+
+    /** Resolve uma expressão que designa uma posição de memória. */
+    lvalue(n, forAddress = false) {
+      if (n.k === 'var') {
+        const v = this.find(n.name, n.pos);
+        if (v.isArray && !forAddress) {
+          throw new CError(`não dá para atribuir a um array inteiro: use ${v.name}[i] = ...`, n.pos);
+        }
+        return { v, idx: 0 };
+      }
+      if (n.k === 'index') {
+        const base = this.eval(n.a);
+        const i = this.eval(n.i);
+        if (!isPtr(base.t)) throw new CError('só dá para usar [ ] em arrays e ponteiros', n.pos);
+        if (isPtr(i.t) || isFloatT(i.t)) throw new CError('o índice precisa ser um inteiro', n.pos);
+        const start = this.deref(base.v, base.t, n.pos);
+        const idx = start.idx + i.v;
+        if (idx < 0 || idx >= start.v.values.length) {
+          const range = start.v.isArray ? ` (índices válidos: 0 a ${start.v.values.length - 1})` : '';
+          throw new CError(`índice ${i.v} fora dos limites de ${start.v.name}${range}`, n.pos);
+        }
+        return { v: start.v, idx };
+      }
+      if (n.k === 'unary' && n.op === '*') {
+        const p = this.eval(n.e);
+        if (!isPtr(p.t)) throw new CError('só dá para usar * em ponteiros', n.pos);
+        return this.deref(p.v, p.t, n.pos);
+      }
+      throw new CError('aqui é preciso uma variável (algo que ocupe memória)', n.pos);
+    }
+
+    deref(addr, ptrType, pos) {
+      if (addr === 0) throw new CError('acesso por ponteiro NULL (num programa real: segmentation fault)', pos);
+      const c = cellAt(this.s, addr);
+      if (!c) throw new CError(`o endereço ${hex(addr)} não pertence a nenhuma variável`, pos);
+      const want = pointee(ptrType);
+      if (!sameType(want, c.v.type)) {
+        throw new CError(`o ponteiro espera um ${typeName(want)}, mas ${cellName(c)} é ${typeName(c.v.type)}`, pos);
+      }
+      return c;
+    }
+
+    eval(n) {
+      switch (n.k) {
+        case 'num':
+          if (n.isFloat) return n.isF ? { v: Math.fround(n.v), t: FLOAT_T } : { v: n.v, t: DOUBLE_T };
+          return { v: n.v, t: n.v > 2147483647 ? LONG_T : INT_T };
+        case 'str':
+          throw new CError('texto entre aspas só serve para inicializar arrays de char, como: char nome[] = "Ana";', n.pos);
+        case 'var': {
+          if (n.name === 'NULL' && !this.s.vars.some((v) => v.name === 'NULL')) return { v: 0, t: INT_T };
+          const v = this.find(n.name, n.pos);
+          if (v.isArray) return { v: v.addr, t: pointerTo(v.type) }; // o array "vira" ponteiro
+          return { v: this.read({ v, idx: 0 }, n.pos), t: v.type };
+        }
+        case 'index': {
+          const c = this.lvalue(n);
+          return { v: this.read(c, n.pos), t: c.v.type };
+        }
+        case 'assign': {
+          const c = this.lvalue(n.lhs);
+          let r = this.eval(n.rhs);
+          if (n.op !== '=') r = this.binop(n.op.slice(0, -1), { v: this.read(c, n.pos), t: c.v.type }, r, n.pos);
+          this.assignCell(c, r, n.pos);
+          return { v: c.v.values[c.idx], t: c.v.type };
+        }
+        case 'preinc':
+        case 'postinc': {
+          const c = this.lvalue(n.e);
+          const t = c.v.type;
+          const old = this.read(c, n.pos);
+          this.assignCell(c, this.binop(n.op === '++' ? '+' : '-', { v: old, t }, { v: 1, t: INT_T }, n.pos), n.pos);
+          return n.k === 'preinc' ? { v: c.v.values[c.idx], t } : { v: old, t };
+        }
+        case 'unary': {
+          if (n.op === '&') {
+            const c = this.lvalue(n.e, true);
+            return { v: c.v.addr + c.idx * sizeOf(c.v.type), t: pointerTo(c.v.type) };
+          }
+          if (n.op === '*') {
+            const c = this.lvalue(n);
+            return { v: this.read(c, n.pos), t: c.v.type };
+          }
+          const r = this.eval(n.e);
+          if (n.op === '!') return { v: r.v ? 0 : 1, t: INT_T };
+          if (isPtr(r.t)) throw new CError(`o operador '${n.op}' não funciona com ponteiros`, n.pos);
+          const t = promote(r.t);
+          if (n.op === '-') return { v: convert(-r.v, t), t };
+          if (n.op === '+') return { v: r.v, t };
+          if (isFloatT(t)) throw new CError("o operador '~' só funciona com inteiros", n.pos);
+          return { v: convert(~r.v, t), t };
+        }
+        case 'cast': {
+          const r = this.eval(n.e);
+          if (isPtr(n.type) && isFloatT(r.t)) throw new CError('não dá para converter um número real em ponteiro', n.pos);
+          if (isPtr(r.t) && isFloatT(n.type)) throw new CError('não dá para converter um ponteiro em número real', n.pos);
+          return { v: convert(r.v, n.type), t: n.type };
+        }
+        case 'sizeofType':
+          return { v: sizeOf(n.type), t: SIZE_T };
+        case 'sizeofExpr': {
+          if (n.e.k === 'var') {
+            const v = this.find(n.e.name, n.e.pos);
+            return { v: sizeOf(v.type) * v.values.length, t: SIZE_T };
+          }
+          // sizeof não executa a expressão: avalia numa cópia descartável
+          const r = new Exec(cloneState(this.s)).eval(n.e);
+          return { v: sizeOf(r.t), t: SIZE_T };
+        }
+        case 'cond':
+          return this.eval(n.c).v ? this.eval(n.a) : this.eval(n.b);
+        case 'bin': {
+          if (n.op === '&&') {
+            if (!this.eval(n.l).v) return { v: 0, t: INT_T };
+            return { v: this.eval(n.r).v ? 1 : 0, t: INT_T };
+          }
+          if (n.op === '||') {
+            if (this.eval(n.l).v) return { v: 1, t: INT_T };
+            return { v: this.eval(n.r).v ? 1 : 0, t: INT_T };
+          }
+          return this.binop(n.op, this.eval(n.l), this.eval(n.r), n.pos);
+        }
+        default:
+          throw new CError('expressão não suportada', n.pos);
+      }
+    }
+
+    binop(op, a, b, pos) {
+      const cmp = { '==': (x, y) => x === y, '!=': (x, y) => x !== y, '<': (x, y) => x < y, '<=': (x, y) => x <= y, '>': (x, y) => x > y, '>=': (x, y) => x >= y };
+      const pa = isPtr(a.t);
+      const pb = isPtr(b.t);
+      if (pa || pb) {
+        if (op in cmp) return { v: cmp[op](a.v, b.v) ? 1 : 0, t: INT_T };
+        if (op === '+' && pa !== pb) {
+          const [p, i] = pa ? [a, b] : [b, a];
+          if (isFloatT(i.t)) throw new CError('só dá para somar inteiros a um ponteiro', pos);
+          return { v: p.v + i.v * sizeOf(pointee(p.t)), t: p.t };
+        }
+        if (op === '-' && pa && !pb) {
+          if (isFloatT(b.t)) throw new CError('só dá para subtrair inteiros de um ponteiro', pos);
+          return { v: a.v - b.v * sizeOf(pointee(a.t)), t: a.t };
+        }
+        if (op === '-' && pa && pb) {
+          if (!sameType(a.t, b.t)) throw new CError('só dá para subtrair ponteiros do mesmo tipo', pos);
+          return { v: (a.v - b.v) / sizeOf(pointee(a.t)), t: LONG_T };
+        }
+        throw new CError(`a operação '${op}' não faz sentido com ponteiros`, pos);
+      }
+
+      if (op in cmp) return { v: cmp[op](a.v, b.v) ? 1 : 0, t: INT_T };
+      const t = arithType(a.t, b.t);
+      const fl = isFloatT(t);
+      const x = a.v;
+      const y = b.v;
+      const mk = (v) => ({ v: convert(v, t), t });
+      const intOnly = () => {
+        if (fl) throw new CError(`o operador '${op}' só funciona com inteiros`, pos);
+      };
+      switch (op) {
+        case '+': return mk(x + y);
+        case '-': return mk(x - y);
+        case '*': return mk(x * y);
+        case '/':
+          if (!fl && y === 0) throw new CError('divisão por zero', pos);
+          return mk(fl ? x / y : Math.trunc(x / y));
+        case '%':
+          intOnly();
+          if (y === 0) throw new CError('divisão por zero (no %)', pos);
+          return mk(x % y);
+        case '&': intOnly(); return mk(x & y);
+        case '|': intOnly(); return mk(x | y);
+        case '^': intOnly(); return mk(x ^ y);
+        case '<<': intOnly(); return mk(x * 2 ** y);
+        case '>>': intOnly(); return mk(Math.floor(x / 2 ** y));
+        default:
+          throw new CError(`operador '${op}' não suportado`, pos);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- API
+
+  // Linhas que fazem sentido num programa C completo, mas que aqui não mudam a memória.
+  const IGNORED = [
+    /^#/,
+    /^int\s+main\s*\([^)]*\)\s*\{?$/,
+    /^[{}]$/,
+    /^return\b[^;]*;$/,
+  ];
+
+  /**
+   * Executa uma linha sobre o estado. Nunca altera `state`.
+   * Sucesso: { ok: true, state, created: [nomes], changed: [nomes de célula], ignored? }
+   * Erro:    { ok: false, error: mensagem, col }
+   */
+  function runLine(state, line) {
+    const trimmed = line.trim();
+    if (!trimmed) return { ok: true, state, created: [], changed: [], ignored: true };
+    if (IGNORED.some((r) => r.test(trimmed))) {
+      return { ok: true, state, created: [], changed: [], ignored: true };
+    }
+    const next = cloneState(state);
+    try {
+      const stmts = new Parser(tokenize(line)).parseProgram();
+      const ex = new Exec(next);
+      stmts.forEach((s) => ex.exec(s));
+      return { ok: true, state: next, created: [...ex.created], changed: [...ex.changed] };
+    } catch (e) {
+      if (e instanceof CError) return { ok: false, error: e.message, col: e.col };
+      throw e;
+    }
+  }
+
+  const CHAR_NAMES = { 0: '\\0', 7: '\\a', 8: '\\b', 9: '\\t', 10: '\\n', 11: '\\v', 12: '\\f', 13: '\\r', 39: "\\'", 92: '\\\\' };
+
+  function charLiteral(v) {
+    const code = v & 255;
+    if (code in CHAR_NAMES) return `'${CHAR_NAMES[code]}'`;
+    if (code >= 32 && code < 127) return `'${String.fromCharCode(code)}'`;
+    return null;
+  }
+
+  function formatFloat(v, base) {
+    if (Number.isNaN(v)) return 'nan';
+    if (!Number.isFinite(v)) return v > 0 ? 'inf' : '-inf';
+    const s = String(+v.toPrecision(base === 'float' ? 7 : 15));
+    return /[.e]/.test(s) ? s : s + '.0';
+  }
+
+  /** Como mostrar um valor na tela: { text, sub?, target?, garbage? } */
+  function formatValue(state, v, type) {
+    if (v === undefined) return { text: '?', garbage: true };
+    if (type.ptr > 0) {
+      if (v === 0) return { text: 'NULL' };
+      const c = cellAt(state, v);
+      return { text: hex(v), target: c ? cellName(c) : null };
+    }
+    if (type.base === 'bool') return { text: v ? 'true' : 'false', sub: String(v) };
+    if (type.base === 'char') {
+      const lit = charLiteral(v);
+      return lit ? { text: lit, sub: String(v) } : { text: String(v) };
+    }
+    if (BASE[type.base].float) return { text: formatFloat(v, type.base) };
+    return { text: String(v) };
+  }
+
+  const api = { createState, runLine, formatValue, cellAt, typeName, sizeOf, hex };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.CMem = api;
+})(typeof window !== 'undefined' ? window : globalThis);

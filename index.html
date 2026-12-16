@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>movibes · veja a memória do seu código C</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <span class="logo">movibes</span>
+    <span class="tagline">escreva C, uma linha por vez, e veja a memória mudar</span>
+  </header>
+
+  <main class="split">
+    <section class="pane mem-pane" aria-labelledby="mem-title">
+      <div class="pane-head">
+        <h2 id="mem-title">Memória</h2>
+        <div class="actions">
+          <span class="legend"><span class="dot new"></span>criada <span class="dot changed"></span>alterada</span>
+          <button type="button" id="arrange" title="Desfaz os arrastes e volta ao arranjo automático">Organizar</button>
+        </div>
+      </div>
+      <div class="memory" id="memory">
+        <div class="mem-inner" id="mem-inner">
+          <svg class="arrows" id="arrows" aria-hidden="true"></svg>
+          <div class="cells" id="cells"></div>
+          <p class="empty" id="empty">Nenhuma variável ainda. Declare uma, como <code>int evair = 42;</code></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="pane code-pane" aria-labelledby="code-title">
+      <div class="pane-head">
+        <h2 id="code-title">Código</h2>
+        <div class="actions">
+          <button type="button" id="undo" title="Desfaz a última linha (Ctrl+Z)">Desfazer</button>
+          <button type="button" id="clear">Limpar</button>
+        </div>
+      </div>
+
+      <ol id="lines" class="lines"></ol>
+
+      <form id="entry" class="entry" autocomplete="off">
+        <span class="lineno" id="nextno">1</span>
+        <input id="input" spellcheck="false" aria-label="Próxima linha de código C"
+               placeholder="int evair = 42;">
+        <button type="submit" title="Executar a linha (Enter)">Enter ↵</button>
+      </form>
+      <div id="error" class="error" role="alert" hidden></div>
+
+      <div class="hint">
+        <span>Experimente:</span>
+        <button type="button" class="chip">int evair = 42;</button>
+        <button type="button" class="chip">int *p = &amp;evair;</button>
+        <button type="button" class="chip">*p = 7;</button>
+        <button type="button" class="chip">char letra = 'A';</button>
+        <button type="button" class="chip">bool ligado = true;</button>
+        <button type="button" class="chip">int v[3] = {10, 20, 30};</button>
+        <button type="button" class="chip">p = &amp;v[1];</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="js/interpreter.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
