@@ -123,7 +123,10 @@ button {
   padding: 0 20px;
 }
 
-.lines li:last-child { background: rgba(138, 164, 255, 0.07); }
+.lines li.user:last-child { background: rgba(138, 164, 255, 0.07); }
+
+.lines li.fixed { cursor: default; user-select: none; }
+.lines li.fixed code { opacity: 0.55; }
 
 .lines li.ignored code { opacity: 0.45; }
 
@@ -174,6 +177,7 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
   color: var(--text);
   font: inherit;
   caret-color: var(--accent);
+  padding-left: 4ch; /* indentação: o código digitado fica dentro do main */
 }
 
 .entry input::placeholder { color: #4b5368; }
@@ -187,6 +191,18 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
   padding: 4px 10px;
   font: 600 12px var(--sans);
 }
+
+.closing {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  padding: 4px 21px 0;
+  font: 15px/1.9 var(--mono);
+  cursor: default;
+  user-select: none;
+}
+
+.closing code { opacity: 0.55; }
 
 .shake { animation: shake 0.3s; }
 

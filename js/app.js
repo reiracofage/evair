@@ -8,6 +8,7 @@
     form: $('#entry'),
     input: $('#input'),
     nextno: $('#nextno'),
+    endno: $('#endno'),
     error: $('#error'),
     undo: $('#undo'),
     clear: $('#clear'),
@@ -29,6 +30,11 @@
   const positions = new Map();
 
   const current = () => states[states.length - 1];
+
+  // Linhas fixas no topo do código: aparecem sempre e não podem ser alteradas.
+  const PRELUDE = ['#include <stdio.h>', 'int main() {'];
+  // As linhas do usuário ficam dentro do main: são mostradas com esta indentação.
+  const INDENT = '    ';
 
   function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -112,18 +118,28 @@
   function render() {
     renderLines();
     renderMemory();
-    els.nextno.textContent = history.length + 1;
+    els.nextno.textContent = PRELUDE.length + history.length + 1;
+    els.endno.textContent = PRELUDE.length + history.length + 2;
     els.undo.disabled = history.length === 0;
     els.clear.disabled = history.length === 0;
   }
 
   function renderLines() {
     els.lines.innerHTML = '';
-    history.forEach((h, i) => {
-      const li = el('li', h.ignored ? 'ignored' : null);
+    PRELUDE.forEach((src, i) => {
+      const li = el('li', 'fixed');
+      li.title = 'Linha fixa: não pode ser alterada';
       li.append(el('span', 'lineno', String(i + 1)));
       const code = el('code');
-      code.innerHTML = highlight(h.src);
+      code.innerHTML = highlight(src);
+      li.append(code);
+      els.lines.append(li);
+    });
+    history.forEach((h, i) => {
+      const li = el('li', h.ignored ? 'user ignored' : 'user');
+      li.append(el('span', 'lineno', String(PRELUDE.length + i + 1)));
+      const code = el('code');
+      code.innerHTML = highlight(INDENT + h.src.trim());
       li.append(code);
       if (h.ignored) {
         li.title = 'Esta linha não muda a memória';
