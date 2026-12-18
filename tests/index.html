@@ -127,13 +127,13 @@
         eq(val(state, 'n'), 5);
       },
       'linhas sem efeito são aceitas'() {
-        for (const l of ['#include <stdio.h>', 'int main() {', 'int main(void)', '}', 'return 0;', '   ', '// comentário']) {
+        for (const l of ['int main() {', 'int main(void)', '}', 'return 0;', '   ', '// comentário']) {
           const r = C.runLine(C.createState(), l);
           if (!r.ok) throw new Error(`"${l}": ${r.error}`);
         }
       },
       'bool guarda true ou false'() {
-        const { state } = run(['bool a = true;', 'bool b = false;', 'bool c = 1;', 'bool d = 0;', '_Bool e = 3 > 2;', 'int n = a + a;', 'bool f = (bool)42;']);
+        const { state } = run(['#include <stdbool.h>', 'bool a = true;', 'bool b = false;', 'bool c = 1;', 'bool d = 0;', '_Bool e = 3 > 2;', 'int n = a + a;', 'bool f = (bool)42;']);
         eq(['a', 'b', 'c', 'd', 'e', 'f'].map((x) => val(state, x)).join(), '1,0,1,0,1,1');
         eq(val(state, 'n'), 2);
         const v = state.vars[1];
@@ -141,15 +141,15 @@
         eq(C.sizeOf(v.type), 1);
       },
       'bool em array e ponteiro'() {
-        const { state } = run(['bool f[3] = {true, 0, 1};', 'bool *p = &f[1];', '*p = !*p;']);
+        const { state } = run(['#include <stdbool.h>', 'bool f[3] = {true, 0, 1};', 'bool *p = &f[1];', '*p = !*p;']);
         eq(state.vars[0].values.join(), '1,1,1');
       },
-      'erro: bool recebendo 42'() { fails([], 'bool c = 42;', 'só aceita true, false, 0 ou 1 (recebeu 42)'); },
-      'erro: bool recebendo real'() { fails([], 'bool c = 0.5;', 'recebeu 0.5'); },
-      'erro: bool com ++ passa de 1'() { fails(['bool b = true;'], 'b++;', 'só aceita'); },
-      'erro: bool em array'() { fails([], 'bool f[2] = {1, 7};', 'f[1] é bool'); },
+      'erro: bool recebendo 42'() { fails(['#include <stdbool.h>'], 'bool c = 42;', 'só aceita true, false, 0 ou 1 (recebeu 42)'); },
+      'erro: bool recebendo real'() { fails(['#include <stdbool.h>'], 'bool c = 0.5;', 'recebeu 0.5'); },
+      'erro: bool com ++ passa de 1'() { fails(['#include <stdbool.h>', 'bool b = true;'], 'b++;', 'só aceita'); },
+      'erro: bool em array'() { fails(['#include <stdbool.h>'], 'bool f[2] = {1, 7};', 'f[1] é bool'); },
       'erro: true não pode ser nome'() { fails([], 'int true = 1;', 'reservada'); },
-      'erro: unsigned bool'() { fails([], 'unsigned bool b;', 'não existe'); },
+      'erro: unsigned bool'() { fails(['#include <stdbool.h>'], 'unsigned bool b;', 'não existe'); },
       'erro: falta ;'() { fails([], 'int x = 1', "';'"); },
       'erro: variável não declarada'() { fails([], 'x = 1;', 'não foi declarada'); },
       'erro: redeclaração'() { fails(['int x;'], 'int x = 2;', 'já foi declarada'); },
@@ -357,6 +357,108 @@
       'erro: scanf com endereços a menos ou a mais'() {
         fails(['int x;'], 'scanf("%d %d", &x);', 'faltou um endereço');
         fails(['int x, y;'], 'scanf("%d", &x, &y);', 'a mais');
+      },
+
+      // ------------------------------------------------------------ bibliotecas
+      '#include guarda a biblioteca no estado'() {
+        const { state, last } = run(['#include <math.h>', '#include "string.h"']);
+        eq(state.libs.join(), 'math.h,string.h');
+        eq(last.included, 'string.h');
+      },
+      'erro: #include repetido, da stdio.h ou de biblioteca não permitida'() {
+        fails(['#include <math.h>'], '#include <math.h>', 'já foi incluída');
+        fails([], '#include <stdio.h>', 'já está incluída');
+        fails([], '#include <time.h>', 'não é suportada');
+        fails([], '#include math.h', 'assim');
+        fails([], '#define N 10', 'só o #include');
+      },
+      'bool, true e false só existem com a stdbool.h'() {
+        fails([], 'bool b;', 'stdbool.h');
+        fails([], 'int x = true;', 'stdbool.h');
+        fails([], 'int x = (bool)3;', 'stdbool.h');
+        eq(val(run(['_Bool b = 1;']).state, 'b'), 1);
+        eq(val(run(['#include <stdbool.h>', 'bool b = true;']).state, 'b'), 1);
+      },
+      'erro: função de biblioteca não incluída'() {
+        fails([], 'double r = sqrt(2.0);', '#include <math.h>');
+        fails([], 'int n = strlen("abc");', '#include <string.h>');
+        fails([], 'int n = abs(-3);', '#include <stdlib.h>');
+        fails([], 'double p = M_PI;', '#include <math.h>');
+      },
+      'math.h: funções e constantes'() {
+        const { state } = run(['#include <math.h>', 'double a = sqrt(16);', 'double b = pow(2, 10);',
+          'double c = floor(-2.5) + ceil(2.1) + round(-2.5);', 'double d = cos(M_PI);', 'double e = fabs(-1.5) + fmod(7, 3);',
+          'int i = sqrt(10);']);
+        eq([val(state, 'a'), val(state, 'b'), val(state, 'c'), val(state, 'd'), val(state, 'e'), val(state, 'i')].join(),
+          '4,1024,-3,-1,2.5,3');
+      },
+      'math.h: printf de sqrt(2) e M_E'() {
+        eq(run(['#include <math.h>', 'printf("%.4f %.5f", sqrt(2), M_E);']).state.out, '1.4142 2.71828');
+      },
+      'erro: função com argumentos errados'() {
+        fails(['#include <math.h>'], 'double r = pow(2);', 'recebe 2 argumentos');
+        fails(['#include <math.h>', 'int x = 1;', 'int *p = &x;'], 'double r = sqrt(p);', 'recebe números');
+      },
+      'string.h: strlen, strcpy, strcat'() {
+        const { state } = run(['#include <string.h>', 'char s[10];', 'strcpy(s, "Ana");', 'strcat(s, "Bia");',
+          'int n = strlen(s);']);
+        eq(val(state, 'n'), 6);
+        eq(state.vars[0].values.slice(0, 7).map((c) => String.fromCharCode(c)).join(''), 'AnaBia\0');
+      },
+      'string.h: strcmp, strncmp, strchr, strstr'() {
+        const { state } = run(['#include <string.h>', 'char s[] = "banana";', 'int a = strcmp("abc", "abd");',
+          'int b = strcmp(s, "banana");', 'int c = strncmp("abcx", "abcy", 3);', 'char *p = strchr(s, \'n\');',
+          'char *q = strstr(s, "na");', 'char *r = strrchr(s, \'n\');', 'char *z = strchr(s, \'z\');']);
+        eq([val(state, 'a'), val(state, 'b'), val(state, 'c')].join(), '-1,0,0');
+        const base = state.vars[0].addr;
+        eq([val(state, 'p') - base, val(state, 'q') - base, val(state, 'r') - base, val(state, 'z')].join(), '2,2,4,0');
+      },
+      'string.h: strncpy não põe \\0 se o texto for longo'() {
+        const { state } = run(['#include <string.h>', 'char s[3];', 'strncpy(s, "abcdef", 3);']);
+        eq(state.vars[0].values.join(), '97,98,99');
+      },
+      'erro: strcpy maior que o destino (estouro de buffer)'() {
+        fails(['#include <string.h>', 'char s[4];'], 'strcpy(s, "Evair");', 'estouro de buffer');
+      },
+      'erro: strcat em array com lixo'() {
+        fails(['#include <string.h>', 'char s[8];'], 'strcat(s, "a");', 'lixo');
+      },
+      'erro: strcpy para texto entre aspas'() {
+        fails(['#include <string.h>'], 'strcpy("abc", "x");', 'array de char');
+      },
+      'string.h: memset e memcpy'() {
+        const { state } = run(['#include <string.h>', 'int v[3];', 'memset(v, 0, sizeof v);', 'int w[3] = {1, 2, 3};',
+          'memcpy(v, w, 2 * sizeof(int));', 'char c[2];', 'memset(c, \'x\', 2);', 'int m[1];', 'memset(m, 255, 4);']);
+        eq(state.vars[0].values.join(), '1,2,0');
+        eq(state.vars[2].values.join(), '120,120');
+        eq(state.vars[3].values.join(), '-1');
+      },
+      'erro: memset além do fim'() {
+        fails(['#include <string.h>', 'int v[2];'], 'memset(v, 0, 12);', 'estouro de buffer');
+        fails(['#include <string.h>', 'int v[2];'], 'memset(v, 0, 3);', 'múltiplo');
+      },
+      'stdlib.h: abs, atoi, atof e constantes'() {
+        const { state } = run(['#include <stdlib.h>', 'int a = abs(-7);', 'int b = atoi(" 42abc");', 'double c = atof("2.5e1");',
+          'char s[] = "-13";', 'int d = atoi(s);', 'int e = atoi("x");', 'int m = RAND_MAX;']);
+        eq([val(state, 'a'), val(state, 'b'), val(state, 'c'), val(state, 'd'), val(state, 'e'), val(state, 'm')].join(),
+          '7,42,25,-13,0,2147483647');
+      },
+      'erro: abs com double sugere fabs'() {
+        fails(['#include <stdlib.h>'], 'int a = abs(-2.5);', 'fabs');
+      },
+      'stdlib.h: rand igual ao da glibc'() {
+        const { state } = run(['#include <stdlib.h>', 'int a = rand();', 'int b = rand();', 'srand(42);', 'int c = rand();',
+          'srand(1);', 'int d = rand();']);
+        eq([val(state, 'a'), val(state, 'b'), val(state, 'c'), val(state, 'd')].join(), '1804289383,846930886,71876166,1804289383');
+      },
+      'desfazer o rand volta a sequência'() {
+        const { state } = run(['#include <stdlib.h>', 'int a = rand();']);
+        const r1 = C.runLine(state, 'int b = rand();');
+        const r2 = C.runLine(state, 'int b = rand();');
+        eq(val(r1.state, 'b'), val(r2.state, 'b'));
+      },
+      'malloc ainda não é suportado'() {
+        fails(['#include <stdlib.h>'], 'int *p = malloc(4);', 'ainda não é suportada');
       },
     };
 

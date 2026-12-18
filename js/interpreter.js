@@ -9,8 +9,12 @@
  *   - expressões com operadores aritméticos, lógicos, bit a bit,
  *     comparações, ternário, casts, sizeof, & (endereço) e * (conteúdo)
  *   - saída: printf, puts e putchar; entrada: scanf
+ *   - #include de math.h, string.h, stdlib.h e stdbool.h, que liberam as suas
+ *     funções e constantes (bool, true e false só existem com a stdbool.h)
  *
- * O estado é um objeto simples: { vars: [...], nextAddr, out, in, term }.
+ * O estado é um objeto simples: { vars: [...], nextAddr, out, in, term, libs, rng }.
+ *   libs: as bibliotecas incluídas além da stdio.h, na ordem
+ *   rng:  o estado do rand(), ou null se ainda não foi usado
  *   out:  tudo o que o programa já imprimiu
  *   in:   o que foi digitado e ainda não foi lido (o buffer do stdin)
  *   term: o terminal, em pedaços { k: 'out' | 'in', s }, na ordem em que apareceram
@@ -47,7 +51,33 @@
     'break', 'continue', 'return', 'goto', 'struct', 'union', 'enum', 'typedef', 'static',
     'extern', 'register', 'volatile', 'sizeof', 'auto', 'true', 'false',
   ]);
-  const FUNCTIONS = new Set(['printf', 'puts', 'putchar', 'scanf']);
+  // ---------------------------------------------------------------- bibliotecas
+
+  /** Bibliotecas que o usuário pode incluir; a stdio.h já vem incluída. */
+  const EXTRA_LIBS = ['math.h', 'string.h', 'stdlib.h', 'stdbool.h'];
+
+  const MATH1 = {
+    sqrt: Math.sqrt, cbrt: Math.cbrt, exp: Math.exp, exp2: (x) => 2 ** x, log: Math.log, log2: Math.log2,
+    log10: Math.log10, sin: Math.sin, cos: Math.cos, tan: Math.tan, asin: Math.asin, acos: Math.acos,
+    atan: Math.atan, sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh, fabs: Math.abs, floor: Math.floor,
+    ceil: Math.ceil, trunc: Math.trunc,
+    round: (x) => (x < 0 ? -Math.round(-x) : Math.round(x)), // metade se afasta do zero, como no C
+  };
+  const MATH2 = {
+    pow: (x, y) => x ** y, atan2: Math.atan2, fmod: (x, y) => x % y, hypot: Math.hypot,
+    fmin: Math.min, fmax: Math.max,
+  };
+  const STRING_FUNCS = ['strlen', 'strcpy', 'strncpy', 'strcat', 'strncat', 'strcmp', 'strncmp', 'strchr',
+    'strrchr', 'strstr', 'memset', 'memcpy'];
+  const STDLIB_FUNCS = ['abs', 'labs', 'atoi', 'atol', 'atof', 'rand', 'srand'];
+
+  /** Função -> biblioteca onde ela está. */
+  const FUNC_LIB = {};
+  for (const f of ['printf', 'puts', 'putchar', 'scanf']) FUNC_LIB[f] = 'stdio.h';
+  for (const f of [...Object.keys(MATH1), ...Object.keys(MATH2)]) FUNC_LIB[f] = 'math.h';
+  for (const f of STRING_FUNCS) FUNC_LIB[f] = 'string.h';
+  for (const f of STDLIB_FUNCS) FUNC_LIB[f] = 'stdlib.h';
+  const NOT_YET = new Set(['malloc', 'calloc', 'realloc', 'free', 'exit', 'qsort', 'gets', 'fgets', 'getchar']);
 
   /** Lançado quando o scanf precisa de mais entrada do que a já digitada. */
   class NeedInput {}
@@ -58,6 +88,22 @@
   const SIZE_T = { base: 'long', unsigned: true, ptr: 0 };
   const FLOAT_T = { base: 'float', unsigned: false, ptr: 0 };
   const DOUBLE_T = { base: 'double', unsigned: false, ptr: 0 };
+
+  /** Constantes das bibliotecas: nome -> { lib, v, t }. */
+  const CONSTS = {};
+  const MATH_CONSTS = {
+    M_PI: Math.PI, M_PI_2: Math.PI / 2, M_PI_4: Math.PI / 4, M_1_PI: 1 / Math.PI, M_2_PI: 2 / Math.PI,
+    M_E: Math.E, M_LN2: Math.LN2, M_LN10: Math.LN10, M_LOG2E: Math.LOG2E, M_LOG10E: Math.LOG10E,
+    M_SQRT2: Math.SQRT2, M_SQRT1_2: Math.SQRT1_2, HUGE_VAL: Infinity,
+  };
+  for (const [k, v] of Object.entries(MATH_CONSTS)) CONSTS[k] = { lib: 'math.h', v, t: DOUBLE_T };
+  CONSTS.INFINITY = { lib: 'math.h', v: Infinity, t: FLOAT_T };
+  CONSTS.NAN = { lib: 'math.h', v: NaN, t: FLOAT_T };
+  CONSTS.RAND_MAX = { lib: 'stdlib.h', v: 2147483647, t: INT_T };
+  CONSTS.EXIT_SUCCESS = { lib: 'stdlib.h', v: 0, t: INT_T };
+  CONSTS.EXIT_FAILURE = { lib: 'stdlib.h', v: 1, t: INT_T };
+
+  const includeHint = (lib) => `inclua antes com #include <${lib}>`;
 
   const isPtr = (t) => t.ptr > 0;
   const isFloatT = (t) => t.ptr === 0 && BASE[t.base].float;
@@ -206,9 +252,10 @@
   ];
 
   class Parser {
-    constructor(toks) {
+    constructor(toks, libs = []) {
       this.t = toks;
       this.i = 0;
+      this.libs = libs;
     }
     peek(o = 0) { return this.t[Math.min(this.i + o, this.t.length - 1)]; }
     next() {
@@ -264,6 +311,9 @@
       while (this.isTypeAt()) {
         const w = this.next();
         if (w.v === 'void') throw new CError("o tipo 'void' ainda não é suportado", w.pos);
+        if (w.v === 'bool' && !this.libs.includes('stdbool.h')) {
+          throw new CError(`o tipo 'bool' vem da stdbool.h: ${includeHint('stdbool.h')}`, w.pos);
+        }
         words.push(w.v);
       }
       const unsigned = words.includes('unsigned');
@@ -409,8 +459,12 @@
           e = { k: 'postinc', op: t.v, e, pos: t.pos };
         } else if (this.is('(')) {
           if (e.k !== 'var') throw new CError('só dá para chamar funções pelo nome, como printf(...)', t.pos);
-          if (!FUNCTIONS.has(e.name)) {
-            throw new CError(`a função '${e.name}' não é suportada; por enquanto só printf, puts, putchar e scanf`, e.pos);
+          const lib = FUNC_LIB[e.name];
+          if (!lib) {
+            throw new CError(`a função '${e.name}' ${NOT_YET.has(e.name) ? 'ainda ' : ''}não é suportada`, e.pos);
+          }
+          if (lib !== 'stdio.h' && !this.libs.includes(lib)) {
+            throw new CError(`a função '${e.name}' é da biblioteca ${lib}: ${includeHint(lib)}`, e.pos);
           }
           this.next();
           const args = [];
@@ -438,6 +492,9 @@
         return { k: 'str', v, pos: t.pos };
       }
       if (t.k === 'id') {
+        if ((t.v === 'true' || t.v === 'false') && !this.libs.includes('stdbool.h')) {
+          throw new CError(`'${t.v}' vem da stdbool.h: ${includeHint('stdbool.h')}`, t.pos);
+        }
         if (t.v === 'true' || t.v === 'false') return { k: 'num', v: t.v === 'true' ? 1 : 0, isFloat: false, pos: t.pos };
         if (KEYWORDS.has(t.v)) throw new CError(`não esperava '${t.v}' aqui`, t.pos);
         return { k: 'var', name: t.v, pos: t.pos };
@@ -458,7 +515,7 @@
   const MAX_ARRAY = 64;
 
   function createState() {
-    return { vars: [], nextAddr: STACK_START, out: '', in: '', term: [] };
+    return { vars: [], nextAddr: STACK_START, out: '', in: '', term: [], libs: [], rng: null };
   }
 
   function cloneState(s) {
@@ -468,6 +525,8 @@
       out: s.out,
       in: s.in,
       term: [...s.term],
+      libs: [...s.libs],
+      rng: s.rng && { buf: [...s.rng.buf] },
     };
   }
 
@@ -645,9 +704,14 @@
           if (n.isFloat) return n.isF ? { v: Math.fround(n.v), t: FLOAT_T } : { v: n.v, t: DOUBLE_T };
           return { v: n.v, t: n.v > 2147483647 ? LONG_T : INT_T };
         case 'str':
-          throw new CError('texto entre aspas só serve para inicializar arrays de char, como: char nome[] = "Ana";', n.pos);
+          throw new CError('texto entre aspas só serve para inicializar arrays de char (char nome[] = "Ana";) ou como argumento de funções como printf e strcpy', n.pos);
         case 'var': {
           if (n.name === 'NULL' && !this.s.vars.some((v) => v.name === 'NULL')) return { v: 0, t: INT_T };
+          const k = CONSTS[n.name];
+          if (k && !this.s.vars.some((v) => v.name === n.name)) {
+            if (!this.s.libs.includes(k.lib)) throw new CError(`${n.name} é da biblioteca ${k.lib}: ${includeHint(k.lib)}`, n.pos);
+            return { v: k.v, t: k.t };
+          }
           const v = this.find(n.name, n.pos);
           if (v.isArray) return { v: v.addr, t: pointerTo(v.type) }; // o array "vira" ponteiro
           return { v: this.read({ v, idx: 0 }, n.pos), t: v.type };
@@ -751,6 +815,10 @@
     }
 
     call(n) {
+      const lib = FUNC_LIB[n.name];
+      if (lib === 'math.h') return this.callMath(n);
+      if (lib === 'string.h') return this.callString(n);
+      if (lib === 'stdlib.h') return this.callStdlib(n);
       const nargs = { puts: 1, putchar: 1 }[n.name];
       if (nargs !== undefined && n.args.length !== nargs) {
         throw new CError(`${n.name} recebe exatamente ${nargs} argumento`, n.pos);
@@ -769,6 +837,253 @@
       }
       if (n.name === 'scanf') return this.scanf(n);
       return this.printf(n);
+    }
+
+    // ------------------------------------------------------------ bibliotecas
+
+    arity(n, k) {
+      if (n.args.length !== k) {
+        const what = k === 0 ? 'nenhum argumento' : k === 1 ? '1 argumento' : `${k} argumentos`;
+        throw new CError(`${n.name} recebe ${what}, mas foram passados ${n.args.length}`, n.pos);
+      }
+    }
+
+    /** Argumento numérico (inteiro ou real). */
+    numArg(n, i) {
+      const a = n.args[i];
+      if (a.k === 'str') throw new CError(`${n.name} recebe números, não texto`, a.pos);
+      const r = this.eval(a);
+      if (isPtr(r.t)) throw new CError(`${n.name} recebe números, mas recebeu ${typeName(r.t)}`, a.pos);
+      return r;
+    }
+
+    /** Argumento inteiro (tamanhos, caracteres, sementes). */
+    intArg(n, i, what = 'um inteiro') {
+      const r = this.numArg(n, i);
+      if (isFloatT(r.t)) throw new CError(`${n.name} espera ${what} aqui, mas recebeu ${typeName(r.t)}`, n.args[i].pos);
+      return r.v;
+    }
+
+    ordinal(i) {
+      return ['primeiro', 'segundo', 'terceiro'][i];
+    }
+
+    /** Texto lido de um argumento: texto entre aspas ou char* terminado em '\0'. */
+    strIn(n, i) {
+      const a = n.args[i];
+      if (a.k === 'str') return a.v;
+      return this.readString(this.eval(a), a.pos, `o ${this.ordinal(i)} argumento de ${n.name}`);
+    }
+
+    /** Argumento char* que aponta para dentro de uma variável (não pode ser texto entre aspas). */
+    strVar(n, i, why) {
+      const a = n.args[i];
+      if (a.k === 'str') {
+        throw new CError(`o ${this.ordinal(i)} argumento de ${n.name} precisa ser um array de char (uma variável), não um texto entre aspas: ${why}`, a.pos);
+      }
+      const r = this.eval(a);
+      if (!isPtr(r.t) || r.t.ptr !== 1 || r.t.base !== 'char') {
+        throw new CError(`o ${this.ordinal(i)} argumento de ${n.name} precisa ser um array de char (char*), mas recebeu ${typeName(r.t)}`, a.pos);
+      }
+      return { ...r, pos: a.pos };
+    }
+
+    /** Escreve caracteres a partir do endereço r, sem passar do fim da variável. */
+    writeChars(r, chars, fn) {
+      const start = this.deref(r.v, r.t, r.pos);
+      const room = start.v.values.length - start.idx;
+      if (chars.length > room) {
+        const where = start.v.isArray ? `${start.v.name}[${start.v.values.length}]` : start.v.name;
+        throw new CError(
+          `${fn} precisaria escrever ${chars.length} bytes a partir de ${cellName(start)}, mas só cabem ${room} ` +
+          `até o fim de ${where}: num programa real, seria um estouro de buffer`, r.pos);
+      }
+      chars.forEach((ch, j) => {
+        start.v.values[start.idx + j] = convert(ch.charCodeAt(0), start.v.type);
+        this.changed.add(cellName({ v: start.v, idx: start.idx + j }));
+      });
+    }
+
+    callMath(n) {
+      const f1 = MATH1[n.name];
+      this.arity(n, f1 ? 1 : 2);
+      const x = this.numArg(n, 0).v;
+      const v = f1 ? f1(x) : MATH2[n.name](x, this.numArg(n, 1).v);
+      return { v, t: DOUBLE_T };
+    }
+
+    callStdlib(n) {
+      switch (n.name) {
+        case 'abs':
+        case 'labs': {
+          this.arity(n, 1);
+          const r = this.numArg(n, 0);
+          if (isFloatT(r.t)) {
+            throw new CError(`${n.name} é para inteiros: para números reais, use fabs (da math.h)`, n.args[0].pos);
+          }
+          const t = n.name === 'abs' ? INT_T : LONG_T;
+          return { v: convert(Math.abs(r.v), t), t };
+        }
+        case 'atoi':
+        case 'atol': {
+          this.arity(n, 1);
+          const m = /^\s*([+-]?\d+)/.exec(this.strIn(n, 0));
+          const t = n.name === 'atoi' ? INT_T : LONG_T;
+          return { v: m ? convert(Number(m[1]), t) : 0, t };
+        }
+        case 'atof': {
+          this.arity(n, 1);
+          const m = /^\s*([+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|inf(?:inity)?|nan))/i.exec(this.strIn(n, 0));
+          let v = 0;
+          if (m) {
+            const t = m[1].toLowerCase();
+            v = /inf/.test(t) ? (t.startsWith('-') ? -Infinity : Infinity) : /nan/.test(t) ? NaN : Number(t);
+          }
+          return { v, t: DOUBLE_T };
+        }
+        case 'srand':
+          this.arity(n, 1);
+          this.s.rng = seedRng(this.intArg(n, 0, 'uma semente inteira'));
+          return { v: 0, t: INT_T };
+        default: // rand
+          this.arity(n, 0);
+          if (!this.s.rng) this.s.rng = seedRng(1); // sem srand, é como srand(1)
+          return { v: nextRand(this.s.rng), t: INT_T };
+      }
+    }
+
+    callString(n) {
+      const fn = n.name;
+      switch (fn) {
+        case 'strlen':
+          this.arity(n, 1);
+          return { v: this.strIn(n, 0).length, t: SIZE_T };
+        case 'strcpy':
+        case 'strncpy': {
+          this.arity(n, fn === 'strcpy' ? 2 : 3);
+          const d = this.strVar(n, 0, `é onde o ${fn} escreve`);
+          const src = this.strIn(n, 1);
+          let chars = [...src, '\0'];
+          if (fn === 'strncpy') {
+            const k = this.intArg(n, 2, 'um tamanho');
+            chars = [...src.slice(0, k)];
+            while (chars.length < k) chars.push('\0'); // sem '\0' se o texto tiver k ou mais caracteres
+          }
+          this.writeChars(d, chars, fn);
+          return { v: d.v, t: d.t };
+        }
+        case 'strcat':
+        case 'strncat': {
+          this.arity(n, fn === 'strcat' ? 2 : 3);
+          const d = this.strVar(n, 0, `é onde o ${fn} escreve`);
+          const cur = this.readString(d, d.pos, `o primeiro argumento de ${fn}`);
+          let src = this.strIn(n, 1);
+          if (fn === 'strncat') src = src.slice(0, this.intArg(n, 2, 'um tamanho'));
+          this.writeChars({ ...d, v: d.v + cur.length }, [...src, '\0'], fn);
+          return { v: d.v, t: d.t };
+        }
+        case 'strcmp':
+        case 'strncmp': {
+          this.arity(n, fn === 'strcmp' ? 2 : 3);
+          let a = this.strIn(n, 0);
+          let b = this.strIn(n, 1);
+          if (fn === 'strncmp') {
+            const k = this.intArg(n, 2, 'um tamanho');
+            a = a.slice(0, k);
+            b = b.slice(0, k);
+          }
+          for (let i = 0; ; i++) {
+            const x = i < a.length ? a.charCodeAt(i) & 255 : 0;
+            const y = i < b.length ? b.charCodeAt(i) & 255 : 0;
+            if (x !== y || x === 0) return { v: x - y, t: INT_T };
+          }
+        }
+        case 'strchr':
+        case 'strrchr': {
+          this.arity(n, 2);
+          const r = this.strVar(n, 0, `o ${fn} devolve um endereço dentro dele`);
+          const s = this.readString(r, r.pos, `o primeiro argumento de ${fn}`);
+          const c = String.fromCharCode(this.intArg(n, 1, 'um caractere') & 255);
+          const idx = c === '\0' ? s.length : fn === 'strchr' ? s.indexOf(c) : s.lastIndexOf(c);
+          return { v: idx < 0 ? 0 : r.v + idx, t: r.t };
+        }
+        case 'strstr': {
+          this.arity(n, 2);
+          const r = this.strVar(n, 0, 'o strstr devolve um endereço dentro dele');
+          const idx = this.readString(r, r.pos, 'o primeiro argumento de strstr').indexOf(this.strIn(n, 1));
+          return { v: idx < 0 ? 0 : r.v + idx, t: r.t };
+        }
+        case 'memset':
+          return this.memset(n);
+        default:
+          return this.memcpy(n);
+      }
+    }
+
+    /** Ponteiro para memória de variável, com quantos elementos cabem a partir dele. */
+    memArg(n, i) {
+      const a = n.args[i];
+      if (a.k === 'str') throw new CError(`${n.name} trabalha com variáveis, não com texto entre aspas`, a.pos);
+      const r = this.eval(a);
+      if (!isPtr(r.t)) throw new CError(`o ${this.ordinal(i)} argumento de ${n.name} precisa ser um endereço, como v ou &x`, a.pos);
+      const start = this.deref(r.v, r.t, a.pos);
+      return { r, start, es: sizeOf(start.v.type), room: start.v.values.length - start.idx };
+    }
+
+    memCount(n, m, bytes) {
+      if (bytes < 0) throw new CError(`o tamanho em ${n.name} não pode ser negativo`, n.pos);
+      if (bytes % m.es) {
+        throw new CError(`${n.name} com ${typeName(m.start.v.type)}: ${bytes} bytes não é um múltiplo de ${m.es} (o tamanho de cada elemento); use sizeof`, n.pos);
+      }
+      const k = bytes / m.es;
+      if (k > m.room) {
+        throw new CError(`${n.name} mexeria em ${bytes} bytes, mas só há ${m.room * m.es} até o fim de ${m.start.v.name}: num programa real, seria um estouro de buffer`, n.pos);
+      }
+      return k;
+    }
+
+    memset(n) {
+      this.arity(n, 3);
+      const m = this.memArg(n, 0);
+      const b = this.intArg(n, 1, 'um byte') & 255;
+      const k = this.memCount(n, m, this.intArg(n, 2, 'um tamanho em bytes'));
+      const t = m.start.v.type;
+      let v;
+      if (isPtr(t) || isFloatT(t)) {
+        if (b !== 0) throw new CError(`memset preenche byte a byte: em ${typeName(t)}, só o valor 0 tem resultado simples`, n.pos);
+        v = 0;
+      } else if (t.base === 'bool') {
+        if (b > 1) throw new CError('memset em bool: só 0 ou 1 dão um bool válido', n.pos);
+        v = b;
+      } else {
+        let big = 0n;
+        for (let j = 0; j < m.es; j++) big = big * 256n + BigInt(b); // todos os bytes iguais a b
+        const bits = BigInt(m.es * 8);
+        v = Number(t.unsigned ? BigInt.asUintN(Number(bits), big) : BigInt.asIntN(Number(bits), big));
+      }
+      for (let j = 0; j < k; j++) {
+        m.start.v.values[m.start.idx + j] = v;
+        this.changed.add(cellName({ v: m.start.v, idx: m.start.idx + j }));
+      }
+      return { v: m.r.v, t: m.r.t };
+    }
+
+    memcpy(n) {
+      this.arity(n, 3);
+      const d = this.memArg(n, 0);
+      const src = this.memArg(n, 1);
+      if (!sameType(d.start.v.type, src.start.v.type)) {
+        throw new CError(`memcpy entre tipos diferentes (${typeName(src.start.v.type)} para ${typeName(d.start.v.type)}) ainda não é suportado`, n.pos);
+      }
+      const bytes = this.intArg(n, 2, 'um tamanho em bytes');
+      this.memCount(n, src, bytes);
+      const k = this.memCount(n, d, bytes);
+      const vals = src.start.v.values.slice(src.start.idx, src.start.idx + k);
+      vals.forEach((val, j) => {
+        d.start.v.values[d.start.idx + j] = val;
+        this.changed.add(cellName({ v: d.start.v, idx: d.start.idx + j }));
+      });
+      return { v: d.r.v, t: d.r.t };
     }
 
     echo() {
@@ -1106,11 +1421,38 @@
     }
   }
 
+  // ---------------------------------------------------------------- rand
+
+  // O mesmo algoritmo do rand() da glibc: srand(1); rand() dá 1804289383, como no Linux.
+  function seedRng(seed) {
+    let w = convert(seed, { base: 'int', unsigned: false, ptr: 0 });
+    if (w === 0) w = 1;
+    const r = [w];
+    for (let i = 1; i < 31; i++) {
+      const hi = Math.trunc(r[i - 1] / 127773);
+      const lo = r[i - 1] % 127773;
+      let word = 16807 * lo - 2836 * hi;
+      if (word < 0) word += 2147483647;
+      r.push(word);
+    }
+    for (let i = 31; i < 34; i++) r.push(r[i - 31]);
+    const rng = { buf: r };
+    for (let i = 0; i < 310; i++) nextRand(rng);
+    return rng;
+  }
+
+  function nextRand(rng) {
+    const b = rng.buf;
+    const v = (b[b.length - 31] + b[b.length - 3]) >>> 0;
+    b.push(v);
+    b.shift();
+    return v >>> 1;
+  }
+
   // ---------------------------------------------------------------- API
 
   // Linhas que fazem sentido num programa C completo, mas que aqui não mudam a memória.
   const IGNORED = [
-    /^#/,
     /^int\s+main\s*\([^)]*\)\s*\{?$/,
     /^[{}]$/,
     /^return\b[^;]*;$/,
@@ -1119,19 +1461,20 @@
   /**
    * Executa uma linha sobre o estado. Nunca altera `state`.
    * `input` é o texto digitado para esta linha (termina com '\n'), se o scanf pediu.
-   * Sucesso: { ok: true, state, created: [nomes], changed: [nomes de célula], printed: texto, ignored? }
+   * Sucesso: { ok: true, state, created: [nomes], changed: [nomes de célula], printed: texto, ignored?, included? }
    * Falta entrada: { ok: false, needInput: true, state: estado parcial, só para mostrar o terminal }
    * Erro:    { ok: false, error: mensagem, col }
    */
   function runLine(state, line, input = '') {
     const trimmed = line.trim();
     if (!trimmed) return { ok: true, state, created: [], changed: [], printed: '', ignored: true };
+    if (trimmed.startsWith('#')) return include(state, line);
     if (IGNORED.some((r) => r.test(trimmed))) {
       return { ok: true, state, created: [], changed: [], printed: '', ignored: true };
     }
     const next = cloneState(state);
     try {
-      const stmts = new Parser(tokenize(line)).parseProgram();
+      const stmts = new Parser(tokenize(line), state.libs).parseProgram();
       const ex = new Exec(next, input);
       stmts.forEach((s) => ex.exec(s));
       ex.echo();
@@ -1141,6 +1484,25 @@
       if (e instanceof NeedInput) return { ok: false, needInput: true, state: next };
       throw e;
     }
+  }
+
+  /** Linha com #: só #include de uma das bibliotecas permitidas. Sucesso traz included: 'math.h'. */
+  function include(state, line) {
+    const col = line.indexOf('#');
+    const fail = (error) => ({ ok: false, error, col });
+    const trimmed = line.trim();
+    if (!/^#\s*include\b/.test(trimmed)) return fail('das linhas com #, só o #include é suportado');
+    const m = /^#\s*include\s*(?:<\s*([\w./]+)\s*>|"\s*([\w./]+)\s*")\s*(?:\/\/.*)?$/.exec(trimmed);
+    if (!m) return fail('escreva o #include assim: #include <math.h>');
+    const lib = m[1] || m[2];
+    if (lib === 'stdio.h') return fail('a stdio.h já está incluída: é a primeira linha do programa');
+    if (state.libs.includes(lib)) return fail(`a ${lib} já foi incluída`);
+    if (!EXTRA_LIBS.includes(lib)) {
+      return fail(`a biblioteca ${lib} não é suportada; dá para incluir ${EXTRA_LIBS.slice(0, -1).join(', ')} e ${EXTRA_LIBS.at(-1)}`);
+    }
+    const next = cloneState(state);
+    next.libs.push(lib);
+    return { ok: true, state: next, created: [], changed: [], printed: '', included: lib };
   }
 
   const CHAR_NAMES = { 0: '\\0', 7: '\\a', 8: '\\b', 9: '\\t', 10: '\\n', 11: '\\v', 12: '\\f', 13: '\\r', 39: "\\'", 92: '\\\\' };

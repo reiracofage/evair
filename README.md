@@ -18,7 +18,7 @@ Abra `index.html` no navegador. Não há dependências nem etapa de build.
 ## O que já funciona
 
 - `char`, `short`, `int`, `long`, `float`, `double`, com `signed`/`unsigned`
-- `bool` (ou `_Bool`), que só aceita `true`, `false`, 0 ou 1. Diferente do C, qualquer outro valor dá erro; a conversão só acontece com cast explícito, como `(bool)42`
+- `bool` (depois de `#include <stdbool.h>`; `_Bool` funciona sempre), que só aceita `true`, `false`, 0 ou 1. Diferente do C, qualquer outro valor dá erro; a conversão só acontece com cast explícito, como `(bool)42`
 - ponteiros (inclusive `int **pp`), `&`, `*`, `NULL` e aritmética de ponteiros
 - arrays de uma dimensão (`int v[3] = {1, 2, 3};`, `char nome[] = "Ana";`)
 - atribuições compostas, `++`/`--`, operadores aritméticos, lógicos e bit a bit, casts e `sizeof`
@@ -34,6 +34,17 @@ Abra `index.html` no navegador. Não há dependências nem etapa de build.
 
 O código já começa dentro do `main`: `#include <stdio.h>`, `int main() {` e o `}` final são linhas fixas.
 Linhas como `return 0;` são aceitas, mas não mudam a memória.
+
+## Bibliotecas
+
+Digite `#include <math.h>` (ou `string.h`, `stdlib.h`, `stdbool.h`) a qualquer momento. A linha vai
+para o cabeçalho do programa, abaixo da `stdio.h`, e libera as funções e constantes da biblioteca.
+Usar uma delas sem o `#include` dá um erro dizendo qual biblioteca incluir.
+
+- **math.h**: `sqrt cbrt pow exp exp2 log log2 log10 sin cos tan asin acos atan atan2 sinh cosh tanh fabs floor ceil round trunc fmod hypot fmin fmax`, e as constantes `M_PI M_PI_2 M_PI_4 M_1_PI M_2_PI M_E M_LN2 M_LN10 M_LOG2E M_LOG10E M_SQRT2 M_SQRT1_2 INFINITY NAN HUGE_VAL`
+- **string.h**: `strlen strcpy strncpy strcat strncat strcmp strncmp strchr strrchr strstr memset memcpy`. Escrever além do fim do array dá erro explicado (estouro de buffer)
+- **stdlib.h**: `abs labs atoi atol atof rand srand`, e as constantes `RAND_MAX EXIT_SUCCESS EXIT_FAILURE`. O `rand` dá os mesmos números que a glibc do Linux (`srand(1); rand()` dá 1804289383)
+- **stdbool.h**: o tipo `bool` e os valores `true` e `false`
 
 ## Estrutura
 

@@ -17,11 +17,17 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
 
 - `js/interpreter.js`: interpretador do subconjunto de C, sem nenhuma dependência do DOM. Exporta `window.CMem`.
   - `runLine(state, line, input)` nunca altera o estado recebido: devolve um estado novo ou um erro.
-  - O estado é `{ vars, nextAddr, out, in, term }`: `out` é o que foi impresso, `in` é o buffer do
-    stdin ainda não lido, e `term` são os pedaços do terminal (`{ k: 'out' | 'in', s }`) em ordem.
+  - O estado é `{ vars, nextAddr, out, in, term, libs, rng }`: `out` é o que foi impresso, `in` é o
+    buffer do stdin ainda não lido, `term` são os pedaços do terminal (`{ k: 'out' | 'in', s }`) em
+    ordem, `libs` são as bibliotecas incluídas além da stdio.h, e `rng` é o estado do `rand()`.
+  - Cada função está ligada à sua biblioteca em `FUNC_LIB`, e cada constante (`M_PI`, `RAND_MAX`...)
+    em `CONSTS`. O parser recusa funções de bibliotecas não incluídas.
+  - O `rand()` segue o algoritmo da glibc, e o estado dele fica em `state.rng`: com isso, desfazer e
+    repetir uma linha dá o mesmo número.
   - Quando o `scanf` precisa de entrada, devolve `{ ok: false, needInput: true, state: parcial }`.
     A interface pede o texto e roda a mesma linha de novo, com a entrada acumulada.
 - `js/app.js`: a interface. Guarda `history` (linhas) e `states` (memória depois de cada linha).
+  As linhas de `#include` ficam no histórico como as outras (`h.include`), mas aparecem no cabeçalho.
   Desfazer só tira o último estado.
 - `tests/index.html`: testes do interpretador, abertos no navegador. Em `run([...])`, uma linha
   pode ser `[código, entrada]` para dar entrada ao `scanf`.
@@ -30,6 +36,10 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
 
 - O código começa dentro do `main`: `#include <stdio.h>`, `int main() {` e o `}` final são linhas
   fixas, que não podem ser apagadas. As linhas do usuário aparecem com 4 espaços de recuo.
+- O usuário pode digitar `#include` de `math.h`, `string.h`, `stdlib.h` e `stdbool.h` a qualquer
+  momento. A linha vai para o cabeçalho, abaixo das outras bibliotecas, e não conta como linha do
+  `main`. Desfazer a tira de novo. Funções e constantes só existem depois do `#include` delas.
+- `bool`, `true` e `false` só existem depois de `#include <stdbool.h>`. O `_Bool` é livre, como no C.
 - Onde o C real teria comportamento indefinido, o interpretador dá um **erro explicado** em vez de
   imitar o comportamento: `%d` com `double` no printf, `%f` com `double*` no scanf, leitura de lixo,
   índice fora do array, `%s` maior que o array (estouro de buffer)...

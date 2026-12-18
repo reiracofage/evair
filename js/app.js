@@ -29,7 +29,8 @@
   stdin.spellcheck = false;
   stdin.setAttribute('aria-label', 'Entrada para o scanf');
 
-  // history[i] é a linha i; states[i + 1] é a memória depois dela.
+  // history[i] é a i-ésima linha digitada; states[i + 1] é a memória depois dela.
+  // As linhas de #include (h.include) aparecem no cabeçalho, não dentro do main.
   const history = [];
   const states = [C.createState()];
   let last = null; // resultado da última linha, para destacar o que mudou
@@ -43,8 +44,13 @@
 
   const current = () => states[states.length - 1];
 
-  // Linhas fixas no topo do código: aparecem sempre e não podem ser alteradas.
-  const PRELUDE = ['#include <stdio.h>', 'int main() {'];
+  // Cabeçalho fixo: a stdio.h, as bibliotecas incluídas pelo usuário e o início do main.
+  const header = () => [
+    '#include <stdio.h>',
+    ...history.filter((h) => h.include).map((h) => h.src.trim()),
+    'int main() {',
+  ];
+  const bodyLines = () => history.filter((h) => !h.include);
   // As linhas do usuário ficam dentro do main: são mostradas com esta indentação.
   const INDENT = '    ';
 
@@ -57,7 +63,7 @@
 
   const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-  const TOKEN_RE = /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)|\b(0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*)\b|\b(bool|_Bool|true|false|int|char|short|long|float|double|unsigned|signed|const|void|return|sizeof|NULL|main)\b|\b(printf|puts|putchar|scanf)\b(?=\s*\()/g;
+  const TOKEN_RE = /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)|\b(0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*)\b|\b(bool|_Bool|true|false|int|char|short|long|float|double|unsigned|signed|const|void|return|sizeof|NULL|main)\b|\b([A-Za-z_]\w*)\b(?=\s*\()/g;
 
   function highlight(src) {
     return escapeHtml(src).replace(TOKEN_RE, (m, com, str, num, kw) => {
@@ -89,7 +95,7 @@
   }
 
   function commit(src, res, input) {
-    history.push({ src, ignored: !!res.ignored, input });
+    history.push({ src, ignored: !!res.ignored, input, include: res.included || null });
     states.push(res.state);
     last = res;
     els.input.value = '';
@@ -198,26 +204,35 @@
     renderLines();
     renderMemory();
     renderOutput();
-    els.nextno.textContent = PRELUDE.length + history.length + 1;
-    els.endno.textContent = PRELUDE.length + history.length + 2;
+    const used = header().length + bodyLines().length;
+    els.nextno.textContent = used + 1;
+    els.endno.textContent = used + 2;
     els.undo.disabled = history.length === 0;
     els.clear.disabled = history.length === 0;
   }
 
   function renderLines() {
     els.lines.innerHTML = '';
-    PRELUDE.forEach((src, i) => {
+    const head = header();
+    const newest = history[history.length - 1]; // destacada, esteja no cabeçalho ou no main
+    const newestInclude = newest && newest.include ? newest.src.trim() : null;
+    head.forEach((src, i) => {
       const li = el('li', 'fixed');
       li.title = 'Linha fixa: não pode ser alterada';
+      if (src === newestInclude) {
+        li.classList.add('is-last');
+        li.title = 'Biblioteca incluída: Desfazer a remove';
+      }
       li.append(el('span', 'lineno', String(i + 1)));
       const code = el('code');
       code.innerHTML = highlight(src);
       li.append(code);
       els.lines.append(li);
     });
-    history.forEach((h, i) => {
+    bodyLines().forEach((h, i) => {
       const li = el('li', h.ignored ? 'user ignored' : 'user');
-      li.append(el('span', 'lineno', String(PRELUDE.length + i + 1)));
+      if (h === newest) li.classList.add('is-last');
+      li.append(el('span', 'lineno', String(head.length + i + 1)));
       const code = el('code');
       code.innerHTML = highlight(INDENT + h.src.trim());
       li.append(code);
