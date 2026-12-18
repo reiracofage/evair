@@ -17,6 +17,8 @@
     arrows: $('#arrows'),
     empty: $('#empty'),
     arrange: $('#arrange'),
+    output: $('#output'),
+    out: $('#out'),
   };
 
   // history[i] é a linha i; states[i + 1] é a memória depois dela.
@@ -45,11 +47,11 @@
 
   const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-  const TOKEN_RE = /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)|\b(0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*)\b|\b(bool|_Bool|true|false|int|char|short|long|float|double|unsigned|signed|const|void|return|sizeof|NULL|main)\b/g;
+  const TOKEN_RE = /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)|\b(0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*)\b|\b(bool|_Bool|true|false|int|char|short|long|float|double|unsigned|signed|const|void|return|sizeof|NULL|main)\b|\b(printf|puts|putchar)\b(?=\s*\()/g;
 
   function highlight(src) {
     return escapeHtml(src).replace(TOKEN_RE, (m, com, str, num, kw) => {
-      const cls = com ? 'com' : str ? 'str' : num ? 'num' : 'kw';
+      const cls = com ? 'com' : str ? 'str' : num ? 'num' : kw ? 'kw' : 'fn';
       return `<span class="t-${cls}">${m}</span>`;
     });
   }
@@ -118,6 +120,7 @@
   function render() {
     renderLines();
     renderMemory();
+    renderOutput();
     els.nextno.textContent = PRELUDE.length + history.length + 1;
     els.endno.textContent = PRELUDE.length + history.length + 2;
     els.undo.disabled = history.length === 0;
@@ -148,6 +151,21 @@
       els.lines.append(li);
     });
     els.lines.scrollTop = els.lines.scrollHeight;
+  }
+
+  /** O que o programa já imprimiu; o trecho da última linha fica destacado. */
+  function renderOutput() {
+    const out = current().out;
+    const fresh = last && last.printed ? last.printed : '';
+    els.out.innerHTML = '';
+    els.output.hidden = !out; // o painel só aparece quando algo já foi impresso
+    if (!out) return;
+    els.out.append(document.createTextNode(out.slice(0, out.length - fresh.length)));
+    if (fresh) els.out.append(el('span', 'out-new', fresh));
+    const cursor = el('span', 'out-cursor');
+    cursor.title = 'Aqui entra o próximo texto impresso';
+    els.out.append(cursor);
+    els.out.scrollTop = els.out.scrollHeight;
   }
 
   function arrange() {

@@ -162,6 +162,93 @@
         eq(r.ok, false);
         eq(val(state, 'x'), 1);
       },
+
+      // ------------------------------------------------------------ printf
+      'printf imprime texto e guarda na saída'() {
+        const { state, last } = run(['printf("oi\\n");']);
+        eq(state.out, 'oi\n');
+        eq(last.printed, 'oi\n');
+      },
+      'printf com %d, %c, %s e %%'() {
+        const out = run(['int evair = 42;', "char c = 'A';", 'char nome[] = "Ana";',
+          'printf("%d %c %s 100%%", evair, c, nome);']).state.out;
+        eq(out, '42 A Ana 100%');
+      },
+      'a saída acumula entre linhas'() {
+        eq(run(['printf("a");', 'printf("b\\n");', 'puts("c");', "putchar('d');"]).state.out, 'ab\nc\nd');
+      },
+      'printf não muda a memória'() {
+        const { last } = run(['int x = 1;', 'printf("%d", x);']);
+        eq(last.changed.length, 0);
+      },
+      'printf devolve quantos caracteres imprimiu'() {
+        eq(val(run(['int n = printf("abc\\n");']).state, 'n'), 4);
+      },
+      'largura, precisão e flags'() {
+        const out = run(['int x = 7;', 'double d = 3.14159;',
+          'printf("[%5d][%-5d][%05d][%+d][%.2f][%8.3f][%x][%#X][%o]", x, x, x, x, d, d, 255, 255, 8);']).state.out;
+        eq(out, '[    7][7    ][00007][+7][3.14][   3.142][ff][0XFF][10]');
+      },
+      '%f, %e e %g'() {
+        const out = run(['double d = 1234.5;', 'float f = 0.1f;',
+          'printf("%f %e %g %g %g", d, d, d, f, 0.0001);']).state.out;
+        eq(out, '1234.500000 1.234500e+03 1234.5 0.1 0.0001');
+      },
+      '%g usa notação científica para números grandes'() {
+        eq(run(['printf("%g %g", 1e20, 100000.0);']).state.out, '1e+20 100000');
+      },
+      '%u e %x com negativos mostram o valor sem sinal'() {
+        eq(run(['int x = -1;', 'printf("%u %x", x, x);']).state.out, '4294967295 ffffffff');
+      },
+      '%ld com long e %zu com sizeof'() {
+        eq(run(['long g = 5000000000;', 'printf("%ld %zu", g, sizeof(g));']).state.out, '5000000000 8');
+      },
+      '%p mostra o endereço; NULL vira (nil)'() {
+        const { state } = run(['int x = 1;', 'int *p = &x;', 'int *q = NULL;', 'printf("%p %p", p, q);']);
+        eq(state.out, C.hex(state.vars[0].addr) + ' (nil)');
+      },
+      '%s com ponteiro para o meio do texto'() {
+        eq(run(['char nome[] = "Evair";', 'char *p = &nome[2];', 'printf("%s", p);']).state.out, 'air');
+      },
+      'largura com * e %.*s'() {
+        eq(run(['printf("[%*d][%.*s]", 4, 7, 2, "abcdef");']).state.out, '[   7][ab]');
+      },
+      'textos vizinhos se juntam'() {
+        eq(run(['printf("a" "b");']).state.out, 'ab');
+      },
+      'printf com %d e double dá erro'() {
+        fails([], 'printf("%d", 3.5);', 'use %f');
+      },
+      'printf com %f e int dá erro'() {
+        fails([], 'printf("%f", 3);', 'use %d');
+      },
+      'printf com %d e long dá erro sugerindo %ld'() {
+        fails(['long g = 1;'], 'printf("%d", g);', '%ld');
+      },
+      'printf com argumentos a menos ou a mais'() {
+        fails([], 'printf("%d %d", 1);', 'faltou um argumento');
+        fails([], 'printf("oi", 1);', 'argumentos a mais');
+      },
+      'printf com formato desconhecido ou % solto'() {
+        fails([], 'printf("%k", 1);', 'desconhecido');
+        fails([], 'printf("50%");', '%%');
+      },
+      '%s exige texto terminado em \\0'() {
+        fails(['char c = \'A\';', 'char *p = &c;'], 'printf("%s", p);', "não termina com '\\0'");
+        fails(['int x = 1;'], 'printf("%s", x);', 'char*');
+      },
+      '%s com lixo de memória dá erro'() {
+        fails(['char v[3];'], 'printf("%s", v);', 'lixo');
+      },
+      'função desconhecida dá erro'() {
+        fails([], 'scanf("%d");', 'não é suportada');
+      },
+      'linha com erro não imprime nada'() {
+        const { state } = run(['printf("a");']);
+        const r = C.runLine(state, 'printf("b"); printf("%d");');
+        eq(r.ok, false);
+        eq(state.out, 'a');
+      },
     };
 
     let passed = 0;

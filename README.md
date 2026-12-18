@@ -23,9 +23,13 @@ Abra `index.html` no navegador. Não há dependências nem etapa de build.
 - arrays de uma dimensão (`int v[3] = {1, 2, 3};`, `char nome[] = "Ana";`)
 - atribuições compostas, `++`/`--`, operadores aritméticos, lógicos e bit a bit, casts e `sizeof`
 - estouro de inteiros (`char c = 200;` vira -56)
+- saída com `printf`, `puts` e `putchar`, num painel abaixo da memória, que só aparece depois que algo é impresso. O texto impresso pela última linha fica destacado, e um cursor mostra onde entra o próximo
+  - `printf` aceita `%d %i %u %o %x %X %c %s %f %e %g %p %%`, com largura, precisão, flags (`-+ 0#`), `*` e os modificadores `hh h l ll z`
+  - formato e argumentos de tipos diferentes dão erro explicado (por exemplo `%d` com um `double`), em vez do comportamento indefinido do C
 - erros explicados: variável não declarada, leitura de lixo, índice fora do array, ponteiro NULL...
 
-Linhas como `#include`, `int main() {`, `}` e `return 0;` são aceitas, mas não mudam a memória.
+O código já começa dentro do `main`: `#include <stdio.h>`, `int main() {` e o `}` final são linhas fixas.
+Linhas como `return 0;` são aceitas, mas não mudam a memória.
 
 ## Estrutura
 

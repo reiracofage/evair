@@ -28,6 +28,11 @@
           <p class="empty" id="empty">Nenhuma variável ainda. Declare uma, como <code>int evair = 42;</code></p>
         </div>
       </div>
+
+      <div class="output" id="output" hidden>
+        <div class="output-head">Saída</div>
+        <pre id="out" class="out" aria-live="polite"></pre>
+      </div>
     </section>
 
     <section class="pane code-pane" aria-labelledby="code-title">
@@ -61,6 +66,7 @@
         <button type="button" class="chip">bool ligado = true;</button>
         <button type="button" class="chip">int v[3] = {10, 20, 30};</button>
         <button type="button" class="chip">p = &amp;v[1];</button>
+        <button type="button" class="chip">printf("evair = %d\n", evair);</button>
       </div>
     </section>
   </main>

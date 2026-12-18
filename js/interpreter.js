@@ -8,8 +8,10 @@
  *   - atribuições (=, +=, -=, *=, /=, %=, &=, |=, ^=, <<=, >>=), ++ e --
  *   - expressões com operadores aritméticos, lógicos, bit a bit,
  *     comparações, ternário, casts, sizeof, & (endereço) e * (conteúdo)
+ *   - saída: printf, puts e putchar
  *
- * O estado da memória é um objeto simples: { vars: [...], nextAddr }.
+ * O estado é um objeto simples: { vars: [...], nextAddr, out }, onde out é
+ * tudo o que o programa já imprimiu.
  * runLine() nunca altera o estado recebido: devolve um novo estado, ou um erro.
  */
 (function (root) {
@@ -43,6 +45,7 @@
     'break', 'continue', 'return', 'goto', 'struct', 'union', 'enum', 'typedef', 'static',
     'extern', 'register', 'volatile', 'sizeof', 'auto', 'true', 'false',
   ]);
+  const FUNCTIONS = new Set(['printf', 'puts', 'putchar']);
   const CONTROL = new Set(['if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default', 'break', 'continue', 'goto']);
 
   const INT_T = { base: 'int', unsigned: false, ptr: 0 };
@@ -400,7 +403,18 @@
           this.next();
           e = { k: 'postinc', op: t.v, e, pos: t.pos };
         } else if (this.is('(')) {
-          throw new CError('chamadas de função ainda não são suportadas', t.pos);
+          if (e.k !== 'var') throw new CError('só dá para chamar funções pelo nome, como printf(...)', t.pos);
+          if (!FUNCTIONS.has(e.name)) {
+            throw new CError(`a função '${e.name}' não é suportada; por enquanto só printf, puts e putchar`, e.pos);
+          }
+          this.next();
+          const args = [];
+          while (!this.is(')')) {
+            args.push(this.parseAssign());
+            if (!this.accept(',')) break;
+          }
+          this.expect(')', "faltou fechar a chamada com ')'");
+          e = { k: 'call', name: e.name, args, pos: e.pos };
         } else if (this.is('.') || this.is('->')) {
           throw new CError('structs ainda não são suportadas', t.pos);
         } else {
@@ -413,7 +427,11 @@
       const t = this.next();
       if (t.k === 'num') return { k: 'num', v: t.v, isFloat: t.isFloat, isF: t.isF, pos: t.pos };
       if (t.k === 'char') return { k: 'num', v: t.v, isFloat: false, pos: t.pos };
-      if (t.k === 'str') return { k: 'str', v: t.v, pos: t.pos };
+      if (t.k === 'str') {
+        let v = t.v;
+        while (this.peek().k === 'str') v += this.next().v; // "a" "b" é o mesmo que "ab"
+        return { k: 'str', v, pos: t.pos };
+      }
       if (t.k === 'id') {
         if (t.v === 'true' || t.v === 'false') return { k: 'num', v: t.v === 'true' ? 1 : 0, isFloat: false, pos: t.pos };
         if (KEYWORDS.has(t.v)) throw new CError(`não esperava '${t.v}' aqui`, t.pos);
@@ -435,13 +453,14 @@
   const MAX_ARRAY = 64;
 
   function createState() {
-    return { vars: [], nextAddr: STACK_START };
+    return { vars: [], nextAddr: STACK_START, out: '' };
   }
 
   function cloneState(s) {
     return {
       vars: s.vars.map((v) => ({ ...v, type: { ...v.type }, values: [...v.values] })),
       nextAddr: s.nextAddr,
+      out: s.out,
     };
   }
 
@@ -464,6 +483,7 @@
   class Exec {
     constructor(state) {
       this.s = state;
+      this.printed = '';
       this.changed = new Set();
       this.created = new Set();
     }
@@ -674,6 +694,8 @@
           const r = new Exec(cloneState(this.s)).eval(n.e);
           return { v: sizeOf(r.t), t: SIZE_T };
         }
+        case 'call':
+          return this.call(n);
         case 'cond':
           return this.eval(n.c).v ? this.eval(n.a) : this.eval(n.b);
         case 'bin': {
@@ -690,6 +712,163 @@
         default:
           throw new CError('expressão não suportada', n.pos);
       }
+    }
+
+    // ------------------------------------------------------------ saída
+
+    print(text) {
+      this.s.out += text;
+      this.printed += text;
+      return { v: text.length, t: INT_T };
+    }
+
+    /** Lê o texto que começa no endereço de um char*, até o '\0'. */
+    readString(r, pos, what) {
+      if (!isPtr(r.t) || r.t.ptr !== 1 || r.t.base !== 'char') {
+        throw new CError(`${what} precisa ser um texto (char*), mas recebeu ${typeName(r.t)}`, pos);
+      }
+      const start = this.deref(r.v, r.t, pos);
+      let s = '';
+      for (let i = start.idx; i < start.v.values.length; i++) {
+        const code = this.read({ v: start.v, idx: i }, pos);
+        if (code === 0) return s;
+        s += String.fromCharCode(code & 255);
+      }
+      throw new CError(`o texto em ${start.v.name} não termina com '\\0': a leitura passaria do fim da variável`, pos);
+    }
+
+    call(n) {
+      const nargs = { puts: 1, putchar: 1 }[n.name];
+      if (nargs !== undefined && n.args.length !== nargs) {
+        throw new CError(`${n.name} recebe exatamente ${nargs} argumento`, n.pos);
+      }
+      if (n.name === 'putchar') {
+        const r = this.eval(n.args[0]);
+        if (isPtr(r.t) || isFloatT(r.t)) throw new CError('putchar recebe um caractere, como putchar(\'A\')', n.pos);
+        this.print(String.fromCharCode(r.v & 255));
+        return { v: r.v & 255, t: INT_T };
+      }
+      if (n.name === 'puts') {
+        const a = n.args[0];
+        const s = a.k === 'str' ? a.v : this.readString(this.eval(a), a.pos, 'o argumento do puts');
+        this.print(s + '\n');
+        return { v: s.length + 1, t: INT_T };
+      }
+      return this.printf(n);
+    }
+
+    printf(n) {
+      const [fmtNode, ...rest] = n.args;
+      if (!fmtNode) throw new CError('printf precisa de um texto, como printf("oi\\n")', n.pos);
+      const fmt = fmtNode.k === 'str' ? fmtNode.v : this.readString(this.eval(fmtNode), fmtNode.pos, 'o formato do printf');
+      // avalia todos os argumentos antes, como o C faz antes de chamar a função
+      const args = rest.map((a) => ({ ...(a.k === 'str' ? { str: a.v, t: pointerTo({ ...INT_T, base: 'char' }) } : this.eval(a)), pos: a.pos }));
+      let ai = 0;
+      const nextArg = (spec) => {
+        if (ai >= args.length) throw new CError(`faltou um argumento para o ${spec} do printf`, n.pos);
+        return args[ai++];
+      };
+
+      let out = '';
+      const re = /%([-+ #0]*)(\*|\d+)?(?:\.(\*|\d*))?(hh|h|ll|l|z)?(.?)/g;
+      let last = 0;
+      let m;
+      while ((m = re.exec(fmt))) {
+        out += fmt.slice(last, m.index);
+        last = re.lastIndex;
+        const [whole, flags, w, p, len = '', conv] = m;
+        if (conv === '%' && whole === '%%') { out += '%'; continue; }
+        if (!conv) throw new CError(`o formato termina com um '%' solto: para imprimir %, use %%`, fmtNode.pos);
+        if (!'diuoxXcsfFeEgGp'.includes(conv)) {
+          throw new CError(`formato '%${conv}' desconhecido no printf`, fmtNode.pos);
+        }
+        const spec = whole;
+        const star = (x) => {
+          if (x !== '*') return x;
+          const a = nextArg(spec);
+          if (isPtr(a.t) || isFloatT(a.t)) throw new CError(`o * em ${spec} pede um int`, a.pos);
+          return String(a.v);
+        };
+        let width = star(w);
+        let prec = p === undefined ? undefined : star(p);
+        let fl = flags;
+        if (width && width.startsWith('-')) { fl += '-'; width = width.slice(1); }
+        width = width ? Number(width) : 0;
+        prec = prec === undefined || Number(prec) < 0 ? undefined : Number(prec || 0);
+        const a = nextArg(spec);
+        out += this.formatOne(conv, len, fl, width, prec, a, spec);
+      }
+      out += fmt.slice(last);
+      if (ai < args.length) {
+        throw new CError(`argumentos a mais no printf: o formato usa ${ai}, mas foram passados ${args.length}`, args[ai].pos);
+      }
+      return this.print(out);
+    }
+
+    formatOne(conv, len, flags, width, prec, a, spec) {
+      const shown = a.str !== undefined ? 'um texto' : typeName(a.t);
+      const wrong = (want) => new CError(`${spec} espera ${want}, mas recebeu ${shown}`, a.pos);
+      let body;
+      let sign = '';
+      let numeric = true;
+
+      if ('di'.includes(conv) || 'uoxX'.includes(conv)) {
+        if (a.str !== undefined || isPtr(a.t)) throw wrong('um inteiro');
+        if (isFloatT(a.t)) throw new CError(`${spec} espera um inteiro, mas recebeu ${typeName(a.t)}: use %f para números reais`, a.pos);
+        const isLong = len === 'l' || len === 'll' || len === 'z';
+        if (a.t.base === 'long' && !isLong) throw new CError(`${spec} espera um int, mas recebeu long: use %l${conv}`, a.pos);
+        const base = { hh: 'char', h: 'short' }[len] || (isLong ? 'long' : 'int');
+        const unsigned = conv !== 'd' && conv !== 'i';
+        let v = convert(a.v, { base, unsigned, ptr: 0 });
+        if (unsigned && v < 0) v += 2 ** 64; // long sem sinal: só para mostrar
+        if (v < 0) { sign = '-'; v = -v; }
+        else if (!unsigned && flags.includes('+')) sign = '+';
+        else if (!unsigned && flags.includes(' ')) sign = ' ';
+        const radix = { o: 8, x: 16, X: 16 }[conv] || 10;
+        body = BigInt(v).toString(radix);
+        if (conv === 'X') body = body.toUpperCase();
+        if (prec !== undefined) {
+          body = prec === 0 && v === 0 ? '' : body.padStart(prec, '0');
+        }
+        if (flags.includes('#') && v !== 0) {
+          if (conv === 'o' && !body.startsWith('0')) body = '0' + body;
+          if (conv === 'x') sign = '0x';
+          if (conv === 'X') sign = '0X';
+        }
+      } else if ('fFeEgG'.includes(conv)) {
+        if (a.str !== undefined || isPtr(a.t)) throw wrong('um número real');
+        if (!isFloatT(a.t)) {
+          throw new CError(`${spec} espera um número real, mas recebeu ${typeName(a.t)}: use %d para inteiros, ou converta com (double)`, a.pos);
+        }
+        const v = a.v;
+        if (v < 0 || Object.is(v, -0)) sign = '-';
+        else if (flags.includes('+')) sign = '+';
+        else if (flags.includes(' ')) sign = ' ';
+        body = formatReal(Math.abs(v), conv, prec === undefined ? 6 : prec, flags.includes('#'));
+        if (!Number.isFinite(v)) numeric = false; // inf e nan não levam zeros à esquerda
+      } else if (conv === 'c') {
+        if (a.str !== undefined || isPtr(a.t) || isFloatT(a.t)) throw wrong('um caractere');
+        body = String.fromCharCode(a.v & 255);
+        numeric = false;
+      } else if (conv === 's') {
+        body = a.str !== undefined ? a.str : this.readString(a, a.pos, spec);
+        if (prec !== undefined) body = body.slice(0, prec);
+        numeric = false;
+      } else {
+        // %p
+        if (a.str !== undefined) body = '0x?';
+        else if (!isPtr(a.t)) throw wrong('um ponteiro');
+        else body = a.v === 0 ? '(nil)' : hex(a.v);
+        numeric = false;
+      }
+
+      const total = sign.length + body.length;
+      if (total >= width) return sign + body;
+      const fill = width - total;
+      if (flags.includes('-')) return sign + body + ' '.repeat(fill);
+      const zeroOk = flags.includes('0') && numeric && !('diuoxX'.includes(conv) && prec !== undefined);
+      if (zeroOk) return sign + '0'.repeat(fill) + body;
+      return ' '.repeat(fill) + sign + body;
     }
 
     binop(op, a, b, pos) {
@@ -757,21 +936,21 @@
 
   /**
    * Executa uma linha sobre o estado. Nunca altera `state`.
-   * Sucesso: { ok: true, state, created: [nomes], changed: [nomes de célula], ignored? }
+   * Sucesso: { ok: true, state, created: [nomes], changed: [nomes de célula], printed: texto, ignored? }
    * Erro:    { ok: false, error: mensagem, col }
    */
   function runLine(state, line) {
     const trimmed = line.trim();
-    if (!trimmed) return { ok: true, state, created: [], changed: [], ignored: true };
+    if (!trimmed) return { ok: true, state, created: [], changed: [], printed: '', ignored: true };
     if (IGNORED.some((r) => r.test(trimmed))) {
-      return { ok: true, state, created: [], changed: [], ignored: true };
+      return { ok: true, state, created: [], changed: [], printed: '', ignored: true };
     }
     const next = cloneState(state);
     try {
       const stmts = new Parser(tokenize(line)).parseProgram();
       const ex = new Exec(next);
       stmts.forEach((s) => ex.exec(s));
-      return { ok: true, state: next, created: [...ex.created], changed: [...ex.changed] };
+      return { ok: true, state: next, created: [...ex.created], changed: [...ex.changed], printed: ex.printed };
     } catch (e) {
       if (e instanceof CError) return { ok: false, error: e.message, col: e.col };
       throw e;
@@ -792,6 +971,35 @@
     if (!Number.isFinite(v)) return v > 0 ? 'inf' : '-inf';
     const s = String(+v.toPrecision(base === 'float' ? 7 : 15));
     return /[.e]/.test(s) ? s : s + '.0';
+  }
+
+  /** Número real (já sem sinal) como o printf mostraria com %f, %e ou %g. */
+  function formatReal(v, conv, prec, alt) {
+    const upper = conv === conv.toUpperCase();
+    const up = (s) => (upper ? s.toUpperCase() : s);
+    if (Number.isNaN(v)) return up('nan');
+    if (!Number.isFinite(v)) return up('inf');
+    const exp = (x, p) => {
+      const [m, e] = x.toExponential(p).split('e');
+      const n = Number(e);
+      return up(m + (alt && p === 0 ? '.' : '') + 'e' + (n < 0 ? '-' : '+') + String(Math.abs(n)).padStart(2, '0'));
+    };
+    const fixed = (x, p) => {
+      const s = p > 100 ? x.toFixed(100) + '0'.repeat(p - 100) : x.toFixed(p);
+      return alt && p === 0 ? s + '.' : s;
+    };
+    const c = conv.toLowerCase();
+    if (c === 'f') return fixed(v, prec);
+    if (c === 'e') return exp(v, prec);
+    // %g: escolhe entre %f e %e, e tira os zeros do fim
+    const P = prec === 0 ? 1 : prec;
+    const X = v === 0 ? 0 : Number(v.toExponential(P - 1).split('e')[1]);
+    let s = P > X && X >= -4 ? fixed(v, P - 1 - X) : exp(v, P - 1);
+    if (!alt) {
+      const [m, e = ''] = s.split(/(?=[eE])/);
+      s = (m.includes('.') ? m.replace(/0+$/, '').replace(/\.$/, '') : m) + e;
+    }
+    return s;
   }
 
   /** Como mostrar um valor na tela: { text, sub?, target?, garbage? } */
