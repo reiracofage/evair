@@ -19,13 +19,23 @@
     arrange: $('#arrange'),
     output: $('#output'),
     out: $('#out'),
+    outStatus: $('#out-status'),
+    leftover: $('#leftover'),
   };
+
+  // Campo onde se digita a entrada do scanf, dentro do terminal.
+  const stdin = document.createElement('input');
+  stdin.className = 'stdin';
+  stdin.spellcheck = false;
+  stdin.setAttribute('aria-label', 'Entrada para o scanf');
 
   // history[i] é a linha i; states[i + 1] é a memória depois dela.
   const history = [];
   const states = [C.createState()];
   let last = null; // resultado da última linha, para destacar o que mudou
   let recall = null; // posição ao navegar no histórico com ↑ e ↓
+  // Linha parada esperando entrada do scanf: { src, input já digitado, partial: estado parcial }
+  let waiting = null;
 
   // Posições escolhidas pelo usuário ao arrastar: nome da variável -> { x, y }.
   // Variáveis sem posição seguem o arranjo automático, abaixo das arrastadas.
@@ -47,7 +57,7 @@
 
   const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-  const TOKEN_RE = /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)|\b(0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*)\b|\b(bool|_Bool|true|false|int|char|short|long|float|double|unsigned|signed|const|void|return|sizeof|NULL|main)\b|\b(printf|puts|putchar)\b(?=\s*\()/g;
+  const TOKEN_RE = /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)|\b(0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*)\b|\b(bool|_Bool|true|false|int|char|short|long|float|double|unsigned|signed|const|void|return|sizeof|NULL|main)\b|\b(printf|puts|putchar|scanf)\b(?=\s*\()/g;
 
   function highlight(src) {
     return escapeHtml(src).replace(TOKEN_RE, (m, com, str, num, kw) => {
@@ -59,14 +69,27 @@
   // ------------------------------------------------------------ ações
 
   function submit(src) {
+    if (waiting) {
+      stdin.focus();
+      return;
+    }
     const res = C.runLine(current(), src);
+    if (res.needInput) {
+      clearError();
+      startWaiting(src, res);
+      return;
+    }
     if (!res.ok) {
       showError(res, src);
       return;
     }
     clearError();
     if (!src.trim()) return;
-    history.push({ src, ignored: !!res.ignored });
+    commit(src, res, '');
+  }
+
+  function commit(src, res, input) {
+    history.push({ src, ignored: !!res.ignored, input });
     states.push(res.state);
     last = res;
     els.input.value = '';
@@ -74,7 +97,60 @@
     render();
   }
 
+  // ------------------------------------------------------------ entrada (scanf)
+
+  function startWaiting(src, res) {
+    waiting = { src, input: '', partial: res.state };
+    els.input.readOnly = true;
+    els.form.classList.add('is-waiting');
+    renderOutput();
+    stdin.value = '';
+    stdin.focus();
+  }
+
+  function stopWaiting() {
+    if (!waiting) return;
+    waiting = null;
+    els.input.readOnly = false;
+    els.form.classList.remove('is-waiting');
+    renderOutput();
+    els.input.focus();
+  }
+
+  function sendInput() {
+    const typed = stdin.value + '\n';
+    const res = C.runLine(current(), waiting.src, waiting.input + typed);
+    if (res.needInput) {
+      waiting.input += typed;
+      waiting.partial = res.state;
+      stdin.value = '';
+      renderOutput();
+      stdin.focus();
+      return;
+    }
+    const { src, input } = waiting;
+    stopWaiting();
+    if (!res.ok) {
+      showError(res, src);
+      return;
+    }
+    commit(src, res, input + typed);
+  }
+
+  stdin.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      sendInput();
+    } else if (e.key === 'Escape') {
+      stopWaiting();
+    }
+  });
+
   function undo() {
+    if (waiting) {
+      stopWaiting();
+      return;
+    }
     if (!history.length) return;
     const { src } = history.pop();
     states.pop();
@@ -86,6 +162,7 @@
   }
 
   function clearAll() {
+    if (waiting) stopWaiting();
     if (history.length > 3 && !confirm('Apagar todo o código e a memória?')) return;
     history.length = 0;
     states.length = 1;
@@ -153,19 +230,36 @@
     els.lines.scrollTop = els.lines.scrollHeight;
   }
 
-  /** O que o programa já imprimiu; o trecho da última linha fica destacado. */
+  const visibleChar = (ch) => ({ '\n': "'\\n'", '\t': "'\\t'", ' ': "' '" }[ch] || `'${ch}'`);
+
+  /**
+   * O terminal: o que o programa imprimiu (em branco) e o que foi digitado
+   * para o scanf (em amarelo). O painel só aparece quando há algo nele.
+   */
   function renderOutput() {
-    const out = current().out;
-    const fresh = last && last.printed ? last.printed : '';
+    const st = waiting ? waiting.partial : current();
+
     els.out.innerHTML = '';
-    els.output.hidden = !out; // o painel só aparece quando algo já foi impresso
-    if (!out) return;
-    els.out.append(document.createTextNode(out.slice(0, out.length - fresh.length)));
-    if (fresh) els.out.append(el('span', 'out-new', fresh));
-    const cursor = el('span', 'out-cursor');
-    cursor.title = 'Aqui entra o próximo texto impresso';
-    els.out.append(cursor);
+    els.output.hidden = !st.term.length && !waiting && !st.in;
+    els.output.classList.toggle('is-waiting', !!waiting);
+    els.outStatus.hidden = !waiting;
+    for (const seg of st.term) els.out.append(el('span', seg.k === 'in' ? 'out-in' : 'out-text', seg.s));
+    if (waiting) {
+      els.out.append(stdin);
+    } else {
+      const cursor = el('span', 'out-cursor');
+      cursor.title = 'Aqui entra o próximo texto impresso';
+      els.out.append(cursor);
+    }
     els.out.scrollTop = els.out.scrollHeight;
+
+    // o que foi digitado e o scanf ainda não leu
+    els.leftover.hidden = waiting || !st.in;
+    els.leftover.innerHTML = '';
+    if (!waiting && st.in) {
+      els.leftover.append(el('span', 'leftover-label', 'Ainda no buffer de entrada (o próximo scanf lê daqui):'));
+      for (const ch of st.in) els.leftover.append(el('code', 'leftover-char', visibleChar(ch)));
+    }
   }
 
   function arrange() {
@@ -358,13 +452,6 @@
   els.undo.addEventListener('click', undo);
   els.clear.addEventListener('click', clearAll);
   els.arrange.addEventListener('click', arrange);
-
-  document.querySelectorAll('.chip').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      els.input.value = chip.textContent;
-      els.input.focus();
-    });
-  });
 
   new ResizeObserver(drawArrows).observe(els.inner);
   window.addEventListener('resize', drawArrows);

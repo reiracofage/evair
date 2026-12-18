@@ -8,10 +8,12 @@
  *   - atribuições (=, +=, -=, *=, /=, %=, &=, |=, ^=, <<=, >>=), ++ e --
  *   - expressões com operadores aritméticos, lógicos, bit a bit,
  *     comparações, ternário, casts, sizeof, & (endereço) e * (conteúdo)
- *   - saída: printf, puts e putchar
+ *   - saída: printf, puts e putchar; entrada: scanf
  *
- * O estado é um objeto simples: { vars: [...], nextAddr, out }, onde out é
- * tudo o que o programa já imprimiu.
+ * O estado é um objeto simples: { vars: [...], nextAddr, out, in, term }.
+ *   out:  tudo o que o programa já imprimiu
+ *   in:   o que foi digitado e ainda não foi lido (o buffer do stdin)
+ *   term: o terminal, em pedaços { k: 'out' | 'in', s }, na ordem em que apareceram
  * runLine() nunca altera o estado recebido: devolve um novo estado, ou um erro.
  */
 (function (root) {
@@ -45,7 +47,10 @@
     'break', 'continue', 'return', 'goto', 'struct', 'union', 'enum', 'typedef', 'static',
     'extern', 'register', 'volatile', 'sizeof', 'auto', 'true', 'false',
   ]);
-  const FUNCTIONS = new Set(['printf', 'puts', 'putchar']);
+  const FUNCTIONS = new Set(['printf', 'puts', 'putchar', 'scanf']);
+
+  /** Lançado quando o scanf precisa de mais entrada do que a já digitada. */
+  class NeedInput {}
   const CONTROL = new Set(['if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default', 'break', 'continue', 'goto']);
 
   const INT_T = { base: 'int', unsigned: false, ptr: 0 };
@@ -405,7 +410,7 @@
         } else if (this.is('(')) {
           if (e.k !== 'var') throw new CError('só dá para chamar funções pelo nome, como printf(...)', t.pos);
           if (!FUNCTIONS.has(e.name)) {
-            throw new CError(`a função '${e.name}' não é suportada; por enquanto só printf, puts e putchar`, e.pos);
+            throw new CError(`a função '${e.name}' não é suportada; por enquanto só printf, puts, putchar e scanf`, e.pos);
           }
           this.next();
           const args = [];
@@ -453,7 +458,7 @@
   const MAX_ARRAY = 64;
 
   function createState() {
-    return { vars: [], nextAddr: STACK_START, out: '' };
+    return { vars: [], nextAddr: STACK_START, out: '', in: '', term: [] };
   }
 
   function cloneState(s) {
@@ -461,6 +466,8 @@
       vars: s.vars.map((v) => ({ ...v, type: { ...v.type }, values: [...v.values] })),
       nextAddr: s.nextAddr,
       out: s.out,
+      in: s.in,
+      term: [...s.term],
     };
   }
 
@@ -481,9 +488,14 @@
   // ---------------------------------------------------------------- execução
 
   class Exec {
-    constructor(state) {
+    constructor(state, input = '') {
       this.s = state;
       this.printed = '';
+      // Entrada digitada para esta linha: entra no fim do buffer, e o eco
+      // aparece no terminal quando o scanf chega nela.
+      this.input = input;
+      this.freshAt = input ? state.in.length : Infinity;
+      if (input) state.in += input;
       this.changed = new Set();
       this.created = new Set();
     }
@@ -719,6 +731,7 @@
     print(text) {
       this.s.out += text;
       this.printed += text;
+      if (text) this.s.term.push({ k: 'out', s: text });
       return { v: text.length, t: INT_T };
     }
 
@@ -754,7 +767,176 @@
         this.print(s + '\n');
         return { v: s.length + 1, t: INT_T };
       }
+      if (n.name === 'scanf') return this.scanf(n);
       return this.printf(n);
+    }
+
+    echo() {
+      if (this.input && this.freshAt !== -1) {
+        this.s.term.push({ k: 'in', s: this.input });
+        this.freshAt = -1;
+      }
+    }
+
+    /** Avalia um argumento do scanf, que precisa ser um endereço. */
+    scanfArg(a) {
+      if (a.k === 'str') throw new CError('o scanf guarda o que lê em variáveis: passe endereços, como &x', a.pos);
+      if (a.k === 'var' || (a.k === 'index' && a.a.k === 'var')) {
+        const v = this.find(a.k === 'var' ? a.name : a.a.name, a.pos);
+        const isAddr = a.k === 'var' ? v.isArray || isPtr(v.type) : isPtr(v.type) && v.type.ptr > 1;
+        if (!isAddr) {
+          const shown = a.k === 'var' ? a.name : 'a variável';
+          throw new CError(`faltou o &: o scanf precisa do endereço de ${shown}, como &${a.k === 'var' ? a.name : 'v[i]'}`, a.pos);
+        }
+      }
+      const r = this.eval(a);
+      if (!isPtr(r.t)) throw new CError('o scanf precisa de endereços (ponteiros), como &x', a.pos);
+      return { ...r, pos: a.pos };
+    }
+
+    scanf(n) {
+      const [fmtNode, ...rest] = n.args;
+      if (!fmtNode || fmtNode.k !== 'str') {
+        throw new CError('o primeiro argumento do scanf precisa ser um texto entre aspas, como scanf("%d", &x)', n.pos);
+      }
+      const fmt = fmtNode.v;
+      const args = rest.map((a) => this.scanfArg(a));
+
+      // Confere formato e endereços antes de ler, para o erro aparecer antes de pedir entrada.
+      const SPEC = /%(\*)?(\d+)?(hh|h|ll|l|L|z)?(.?)/g;
+      let need = 0;
+      for (const [spec, suppress, w, len = '', conv] of fmt.matchAll(SPEC)) {
+        if (conv === '%' && spec === '%%') continue;
+        if (!conv) throw new CError("o formato termina com um '%' solto", fmtNode.pos);
+        if (conv === '[') throw new CError('o formato %[...] ainda não é suportado', fmtNode.pos);
+        if (!'diuoxXcsfeEgG'.includes(conv)) throw new CError(`formato '%${conv}' desconhecido no scanf`, fmtNode.pos);
+        if (w === '0') throw new CError(`a largura em ${spec} precisa ser maior que zero`, fmtNode.pos);
+        if (suppress) continue;
+        if (need >= args.length) throw new CError(`faltou um endereço para o ${spec} do scanf`, n.pos);
+        this.checkScanfTarget(spec, conv, len, args[need++]);
+      }
+      if (need < args.length) {
+        throw new CError(`argumentos a mais no scanf: o formato usa ${need}, mas foram passados ${args.length}`, rest[need].pos);
+      }
+
+      const inp = this.s.in;
+      let i = 0;
+      const peekc = () => {
+        if (i >= this.freshAt) this.echo();
+        if (i >= inp.length) throw new NeedInput();
+        return inp[i];
+      };
+      const skipWs = () => { while (/\s/.test(peekc())) i++; };
+
+      let count = 0;
+      let ai = 0;
+      let f = 0;
+      scan: while (f < fmt.length) {
+        const c = fmt[f];
+        if (/\s/.test(c)) {
+          while (f < fmt.length && /\s/.test(fmt[f])) f++;
+          skipWs();
+          continue;
+        }
+        if (c !== '%' || fmt[f + 1] === '%') {
+          if (c === '%') { f++; skipWs(); }
+          if (peekc() !== c) break; // o texto digitado não bate com o formato
+          i++;
+          f++;
+          continue;
+        }
+        const m = /^%(\*)?(\d+)?(hh|h|ll|l|L|z)?(.?)/.exec(fmt.slice(f));
+        f += m[0].length;
+        const [spec, suppress, w, , conv] = m;
+        const width = w ? Number(w) : Infinity;
+        const target = suppress ? null : args[ai++];
+
+        if (conv === 'c') {
+          const k = w ? width : 1;
+          const chars = [];
+          for (let j = 0; j < k; j++) { chars.push(peekc()); i++; }
+          if (target) this.storeChars(target, chars, spec, false);
+          if (target) count++;
+          continue;
+        }
+
+        skipWs();
+        const rest_ = inp.slice(i, i + Math.min(width, inp.length - i));
+        let tok;
+        if (conv === 's') {
+          tok = /^\S+/.exec(rest_)[0];
+          i += tok.length;
+          if (target) { this.storeChars(target, [...tok, '\0'], spec, true); count++; }
+          continue;
+        }
+        const RE = {
+          d: /^[+-]?\d+/, u: /^[+-]?\d+/, o: /^[+-]?[0-7]+/, x: /^[+-]?(?:0[xX](?=[0-9a-fA-F]))?[0-9a-fA-F]+/,
+          i: /^[+-]?(?:0[xX][0-9a-fA-F]+|0[0-7]*|[1-9]\d*)/,
+        };
+        RE.X = RE.x;
+        const FLOAT_RE = /^[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|inf(?:inity)?|nan)/i;
+        const isFloatConv = 'feEgG'.includes(conv);
+        const mm = (isFloatConv ? FLOAT_RE : RE[conv]).exec(rest_);
+        if (!mm) break scan; // não é um número: o scanf para aqui e o resto fica no buffer
+        tok = mm[0];
+        i += tok.length;
+        if (!target) continue;
+        let v;
+        if (isFloatConv) {
+          const t = tok.toLowerCase().replace(/^\+/, '');
+          v = /inf/.test(t) ? (t.startsWith('-') ? -Infinity : Infinity) : /nan/.test(t) ? NaN : Number(t);
+        } else {
+          const neg = tok.startsWith('-');
+          let digits = tok.replace(/^[+-]/, '');
+          let radix = { o: 8, x: 16, X: 16 }[conv] || 10;
+          if (conv === 'i') radix = /^0[xX]/.test(digits) ? 16 : /^0./.test(digits) ? 8 : 10;
+          if (radix === 16) digits = digits.replace(/^0[xX]/, '');
+          v = parseInt(digits, radix) * (neg ? -1 : 1);
+        }
+        const cell = this.deref(target.v, target.t, target.pos);
+        cell.v.values[cell.idx] = convert(v, cell.v.type);
+        this.changed.add(cellName(cell));
+        count++;
+      }
+      this.s.in = inp.slice(i);
+      this.freshAt = this.freshAt === -1 ? -1 : Math.max(0, this.freshAt - i);
+      return { v: count, t: INT_T };
+    }
+
+    checkScanfTarget(spec, conv, len, a) {
+      const got = a.t;
+      let want;
+      if ('cs'.includes(conv)) want = 'char';
+      else if ('feEgG'.includes(conv)) {
+        if (len === 'L') throw new CError('long double ainda não é suportado', a.pos);
+        want = len === 'l' ? 'double' : 'float';
+      } else want = { hh: 'char', h: 'short', l: 'long', ll: 'long', z: 'long' }[len] || 'int';
+      if (got.ptr === 1 && got.base === want) return;
+      const wantT = typeName({ base: want, unsigned: false, ptr: 1 });
+      let tip = '';
+      if (got.ptr === 1 && got.base === 'double' && want === 'float') tip = `: para double, use %l${conv}`;
+      else if (got.ptr === 1 && got.base === 'float' && want === 'double') tip = `: para float, use %${conv}`;
+      else if (got.ptr === 1 && got.base === 'long' && want === 'int') tip = `: para long, use %l${conv}`;
+      else if (got.ptr === 1 && got.base === 'char' && want === 'int') tip = ': para ler um caractere, use %c';
+      throw new CError(`${spec} espera ${wantT}, mas recebeu ${typeName(got)}${tip}`, a.pos);
+    }
+
+    /** Guarda caracteres lidos a partir do endereço do argumento, sem passar do fim da variável. */
+    storeChars(a, chars, spec, isString) {
+      const start = this.deref(a.v, a.t, a.pos);
+      const room = start.v.values.length - start.idx;
+      if (chars.length > room) {
+        const text = chars.join('').replace(/\0$/, '');
+        const where = start.v.isArray ? `${start.v.name}[${start.v.values.length}]` : start.v.name;
+        const fix = isString ? `. Use %${room - 1}s para ler no máximo ${room - 1} caracteres` : '';
+        throw new CError(
+          `"${text}" (${chars.length} bytes${isString ? " com o '\\0'" : ''}) não cabe em ${where}: ` +
+          `num programa real, o ${spec} escreveria além do fim da variável (estouro de buffer)${fix}`, a.pos);
+      }
+      chars.forEach((ch, j) => {
+        start.v.values[start.idx + j] = convert(ch.charCodeAt(0), start.v.type);
+        this.changed.add(cellName({ v: start.v, idx: start.idx + j }));
+      });
     }
 
     printf(n) {
@@ -936,10 +1118,12 @@
 
   /**
    * Executa uma linha sobre o estado. Nunca altera `state`.
+   * `input` é o texto digitado para esta linha (termina com '\n'), se o scanf pediu.
    * Sucesso: { ok: true, state, created: [nomes], changed: [nomes de célula], printed: texto, ignored? }
+   * Falta entrada: { ok: false, needInput: true, state: estado parcial, só para mostrar o terminal }
    * Erro:    { ok: false, error: mensagem, col }
    */
-  function runLine(state, line) {
+  function runLine(state, line, input = '') {
     const trimmed = line.trim();
     if (!trimmed) return { ok: true, state, created: [], changed: [], printed: '', ignored: true };
     if (IGNORED.some((r) => r.test(trimmed))) {
@@ -948,11 +1132,13 @@
     const next = cloneState(state);
     try {
       const stmts = new Parser(tokenize(line)).parseProgram();
-      const ex = new Exec(next);
+      const ex = new Exec(next, input);
       stmts.forEach((s) => ex.exec(s));
+      ex.echo();
       return { ok: true, state: next, created: [...ex.created], changed: [...ex.changed], printed: ex.printed };
     } catch (e) {
       if (e instanceof CError) return { ok: false, error: e.message, col: e.col };
+      if (e instanceof NeedInput) return { ok: false, needInput: true, state: next };
       throw e;
     }
   }

@@ -16,13 +16,17 @@
   <script>
     const C = window.CMem;
 
-    /** Executa as linhas e devolve { state, last } ou lança se alguma falhar. */
+    /**
+     * Executa as linhas e devolve { state, last } ou lança se alguma falhar.
+     * Uma linha pode ser [código, entrada digitada para o scanf].
+     */
     function run(lines) {
       let state = C.createState();
       let last;
-      for (const line of lines) {
-        last = C.runLine(state, line);
-        if (!last.ok) throw new Error(`"${line}": ${last.error}`);
+      for (const item of lines) {
+        const [line, input = ''] = Array.isArray(item) ? item : [item];
+        last = C.runLine(state, line, input);
+        if (!last.ok) throw new Error(`"${line}": ${last.needInput ? 'pediu entrada' : last.error}`);
         state = last.state;
       }
       return { state, last };
@@ -241,13 +245,118 @@
         fails(['char v[3];'], 'printf("%s", v);', 'lixo');
       },
       'função desconhecida dá erro'() {
-        fails([], 'scanf("%d");', 'não é suportada');
+        fails([], 'gets(nome);', 'não é suportada');
       },
       'linha com erro não imprime nada'() {
         const { state } = run(['printf("a");']);
         const r = C.runLine(state, 'printf("b"); printf("%d");');
         eq(r.ok, false);
         eq(state.out, 'a');
+      },
+
+      // ------------------------------------------------------------ scanf
+      'scanf sem entrada pede entrada e não muda nada'() {
+        const { state } = run(['int x;']);
+        const r = C.runLine(state, 'scanf("%d", &x);');
+        eq(r.needInput, true);
+        eq(r.ok, false);
+        eq(val(state, 'x'), undefined);
+      },
+      'scanf lê um int e marca a célula alterada'() {
+        const { state, last } = run(['int x;', ['scanf("%d", &x);', '42\n']]);
+        eq(val(state, 'x'), 42);
+        eq(last.changed.join(), 'x');
+      },
+      'o \\n que sobra fica no buffer'() {
+        eq(run(['int x;', ['scanf("%d", &x);', '42\n']]).state.in, '\n');
+      },
+      'o \\n que sobra é lido pelo %c seguinte (sem pedir entrada)'() {
+        const { state } = run(['int x;', 'char c;', ['scanf("%d", &x);', '7\n'], 'scanf("%c", &c);']);
+        eq(val(state, 'c'), 10);
+        eq(state.in, '');
+      },
+      '" %c" pula os espaços e pede entrada'() {
+        const { state } = run(['int x;', 'char c;', ['scanf("%d", &x);', '7\n']]);
+        eq(C.runLine(state, 'scanf(" %c", &c);').needInput, true);
+        eq(val(run(['char c;', ['scanf(" %c", &c);', '  z\n']]).state, 'c'), 122);
+      },
+      'vários valores, em uma ou duas linhas de entrada'() {
+        const a = run(['int x, y;', ['scanf("%d %d", &x, &y);', '3 4\n']]).state;
+        eq(val(a, 'x') + val(a, 'y'), 7);
+        const b = run(['int x, y;', ['scanf("%d%d", &x, &y);', '3\n4\n']]).state;
+        eq(val(b, 'y'), 4);
+      },
+      'entrada de sobra fica para o próximo scanf'() {
+        const { state } = run(['int x, y;', ['scanf("%d", &x);', '3 4\n'], 'scanf("%d", &y);']);
+        eq(val(state, 'y'), 4);
+      },
+      'scanf devolve quantos valores leu; texto inválido fica no buffer'() {
+        const { state } = run(['int x = 1;', ['int n = scanf("%d", &x);', 'abc\n']]);
+        eq(val(state, 'n'), 0);
+        eq(val(state, 'x'), 1);
+        eq(state.in, 'abc\n');
+      },
+      'scanf de float, double, char e long'() {
+        const { state } = run(['float f;', 'double d;', 'char c;', 'long g;',
+          ['scanf("%f %lf %c %ld", &f, &d, &c, &g);', '1.5 2.25 A 5000000000\n']]);
+        eq(val(state, 'f'), 1.5);
+        eq(val(state, 'd'), 2.25);
+        eq(val(state, 'c'), 65);
+        eq(val(state, 'g'), 5000000000);
+      },
+      'scanf %s guarda o texto com \\0'() {
+        const { state } = run(['char nome[6];', ['scanf("%s", nome);', 'Ana Maria\n']]);
+        eq(state.vars[0].values.slice(0, 4).join(), '65,110,97,0');
+        eq(state.in, ' Maria\n');
+      },
+      'scanf %x, %o e %i'() {
+        const { state } = run(['int a, b, c;', ['scanf("%x %o %i", &a, &b, &c);', 'ff 17 0x10\n']]);
+        eq([val(state, 'a'), val(state, 'b'), val(state, 'c')].join(), '255,15,16');
+      },
+      'scanf com texto fixo no formato'() {
+        const { state } = run(['int d, m;', ['scanf("%d/%d", &d, &m);', '25/12\n']]);
+        eq(val(state, 'm'), 12);
+      },
+      'scanf com * lê e descarta'() {
+        eq(val(run(['int x;', ['scanf("%*d %d", &x);', '1 2\n']]).state, 'x'), 2);
+      },
+      'scanf por ponteiro e em elemento de array'() {
+        const { state } = run(['int v[2];', 'int *p = &v[1];', ['scanf("%d %d", &v[0], p);', '5 6\n']]);
+        eq(state.vars[0].values.join(), '5,6');
+      },
+      'o eco da entrada aparece depois do printf da mesma linha'() {
+        const { state } = run(['int x;', ['printf("Idade: "); scanf("%d", &x); printf("ok\\n");', '30\n']]);
+        eq(state.term.map((t) => t.k + ':' + t.s).join('|'), 'out:Idade: |in:30\n|out:ok\n');
+      },
+      'enquanto espera, o estado parcial já mostra o printf'() {
+        const { state } = run(['int x;']);
+        const r = C.runLine(state, 'printf("Idade: "); scanf("%d", &x);');
+        eq(r.needInput, true);
+        eq(r.state.out, 'Idade: ');
+      },
+      'erro: scanf sem &'() {
+        fails(['int x;'], 'scanf("%d", x);', 'faltou o &');
+      },
+      'erro: %f com double sugere %lf'() {
+        fails(['double d;'], 'scanf("%f", &d);', '%lf');
+      },
+      'erro: %d com char sugere %c'() {
+        fails(['char c;'], 'scanf("%d", &c);', '%c');
+      },
+      'erro: %s maior que o array (estouro de buffer)'() {
+        const { state } = run(['char nome[4];']);
+        const r = C.runLine(state, 'scanf("%s", nome);', 'Evair\n');
+        eq(r.ok, false);
+        if (!r.error.includes('estouro de buffer') || !r.error.includes('%3s')) throw new Error(r.error);
+      },
+      'scanf %3s limita o tamanho'() {
+        const { state } = run(['char nome[4];', ['scanf("%3s", nome);', 'Evair\n']]);
+        eq(state.vars[0].values.join(), '69,118,97,0');
+        eq(state.in, 'ir\n');
+      },
+      'erro: scanf com endereços a menos ou a mais'() {
+        fails(['int x;'], 'scanf("%d %d", &x);', 'faltou um endereço');
+        fails(['int x, y;'], 'scanf("%d", &x, &y);', 'a mais');
       },
     };
 
