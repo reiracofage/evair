@@ -12,7 +12,9 @@ Abra `index.html` no navegador. Não há dependências nem etapa de build.
 
 - **Enter** executa a linha
 - **↑ / ↓** navegam pelas linhas já digitadas
-- **Desfazer** (ou Ctrl+Z com a entrada vazia) volta uma linha
+- **◀ / ▶**, no topo do painel de código, voltam e avançam uma linha na execução, sem apagar nada. A linha destacada é a última executada na memória mostrada, e as seguintes ficam apagadas. Ao digitar uma linha nova, a página volta para o fim do programa e continua dali
+- **Ler outro valor**: ao navegar até uma linha com `scanf` (inclusive a última), o que você digitou vira um campo editável. Troque o valor e tecle Enter: a linha e todas as seguintes rodam de novo. Se você só continuar navegando, valem os valores de antes
+- **Desfazer** (ou Ctrl+Z com a entrada vazia) apaga a última linha
 - **Arraste** as caixas da memória com o mouse para reorganizar o desenho; as setas dos ponteiros acompanham. **Reposicionar** volta ao arranjo automático
 
 ## O que já funciona

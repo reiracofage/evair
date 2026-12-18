@@ -23,22 +23,35 @@
     ioIn: $('#io-in'),
     ioOut: $('#io-out'),
     ioToggle: $('#io-toggle'),
+    back: $('#back'),
+    forward: $('#forward'),
   };
 
   // Campo onde se digita a entrada do scanf, dentro do terminal.
-  const stdin = document.createElement('input');
-  stdin.className = 'stdin';
-  stdin.spellcheck = false;
-  stdin.setAttribute('aria-label', 'Entrada para o scanf');
+  function inputField(label) {
+    const field = document.createElement('input');
+    field.className = 'stdin';
+    field.spellcheck = false;
+    field.setAttribute('aria-label', label);
+    return field;
+  }
+  const stdin = inputField('Entrada para o scanf');
+  // Ao voltar para uma linha com scanf: campo para trocar o que foi digitado nela.
+  const redoField = inputField('Outra entrada para o scanf desta linha');
 
   // history[i] é a i-ésima linha digitada; states[i + 1] é a memória depois dela.
   // As linhas de #include (h.include) aparecem no cabeçalho, não dentro do main.
   const history = [];
   const states = [C.createState()];
-  let last = null; // resultado da última linha, para destacar o que mudou
+  let last = null; // resultado da linha em exibição, para destacar o que mudou
+  // Linha do tempo: quantas linhas do main estão executadas na tela, ou null para
+  // acompanhar a última. Só muda o que é mostrado: linhas novas rodam sempre no fim.
+  let step = null;
   let recall = null; // posição ao navegar no histórico com ↑ e ↓
   // Linha parada esperando entrada do scanf: { src, input já digitado, partial: estado parcial }
   let waiting = null;
+  // Releitura que precisa de mais entrada: { input já digitado, partial: estado parcial }
+  let redo = null;
   let split = false; // entrada e saída em painéis separados?
 
   // Posições escolhidas pelo usuário ao arrastar: nome da variável -> { x, y }.
@@ -54,6 +67,20 @@
     'int main() {',
   ];
   const bodyLines = () => history.filter((h) => !h.include);
+
+  const stepCount = () => (step === null ? bodyLines().length : step);
+  /** A memória mostrada na tela, que pode ser a de uma linha anterior. */
+  const viewed = () => {
+    if (step === null) return current();
+    return step === 0 ? states[0] : states[history.indexOf(bodyLines()[step - 1]) + 1];
+  };
+  /** O scanf está esperando, e o campo dele está na tela? (Ao voltar no tempo, ele some.) */
+  const asking = () => !!waiting && step === null;
+  /** A linha do passado em exibição, se o scanf dela leu algo digitado e pode ler de novo. */
+  const redoLine = () => {
+    const h = step ? bodyLines()[step - 1] : null;
+    return h && h.input ? h : null;
+  };
   // As linhas do usuário ficam dentro do main: são mostradas com esta indentação.
   const INDENT = '    ';
 
@@ -79,9 +106,11 @@
 
   function submit(src) {
     if (waiting) {
+      goToEnd();
       stdin.focus();
       return;
     }
+    if (src.trim()) goToEnd();
     const res = C.runLine(current(), src);
     if (res.needInput) {
       clearError();
@@ -97,14 +126,143 @@
     commit(src, res, '');
   }
 
+  /** Guarda uma linha executada, no fim dos históricos dados. */
+  function record(hist, sts, src, res, input) {
+    // o texto que o scanf leu, que pode ter vindo da sobra de uma linha anterior
+    const all = sts[sts.length - 1].in + input;
+    const used = all.slice(0, all.length - res.state.in.length);
+    const read = used && (used.trimStart() || used).replace(/\n?$/, '\n');
+    hist.push({ src, ignored: !!res.ignored, include: res.included || null, res, input, given: input, read });
+    sts.push(res.state);
+  }
+
   function commit(src, res, input) {
-    history.push({ src, ignored: !!res.ignored, input, include: res.included || null });
-    states.push(res.state);
+    record(history, states, src, res, input);
     last = res;
     els.input.value = '';
     recall = null;
     render();
   }
+
+  // ------------------------------------------------------------ linha do tempo
+
+  /** Volta (-1) ou avança (+1) uma linha do main. Os #include não são executados: ficam de fora. */
+  function move(delta) {
+    const lines = bodyLines();
+    const n = stepCount() + delta;
+    if (n < 0 || n > lines.length) return;
+    // Ao chegar no fim, continua navegando, para poder reler um scanf na última linha.
+    // Com outro scanf esperando no fim, é o campo dele que precisa aparecer.
+    step = n === lines.length && waiting ? null : n;
+    last = n ? { ...lines[n - 1].res, replay: true } : null;
+    clearError();
+    resetRedo();
+    render();
+  }
+
+  function goToEnd() {
+    if (step === null) return;
+    step = null;
+    last = null;
+    redo = null;
+    render();
+  }
+
+  // ------------------------------------------------------------ reler um scanf do passado
+
+  const shownInput = (h) => h.input.replace(/\n$/, '').replace(/\n/g, ' ');
+
+  /** Descarta o que foi digitado na releitura e volta a mostrar a entrada que está valendo. */
+  function resetRedo() {
+    redo = null;
+    const h = redoLine();
+    redoField.value = h ? shownInput(h) : '';
+  }
+
+  /**
+   * Executa de novo a linha i com outra entrada, e depois todas as seguintes.
+   * Cada scanf seguinte lê do buffer, se sobrou algo; senão, recebe o que o usuário
+   * já tinha digitado para ele. Não altera nada: devolve os novos históricos, ou
+   * { error, line } se alguma linha falhar.
+   */
+  function rerun(i, input) {
+    const hist = history.slice(0, i);
+    const sts = states.slice(0, i + 1);
+    for (const h of history.slice(i)) {
+      const from = sts[sts.length - 1];
+      const first = hist.length === i;
+      let used = first ? input : '';
+      let res = C.runLine(from, h.src, used);
+      if (first && res.needInput) return { needInput: true, partial: res.state };
+      for (const old of [h.given, h.read]) {
+        if (!res.needInput || !old) continue;
+        used = old;
+        res = C.runLine(from, h.src, used);
+      }
+      if (!res.ok) {
+        return { line: hist.length, error: res.needInput ? 'o scanf ficaria sem entrada para ler' : res.error };
+      }
+      record(hist, sts, h.src, res, used);
+      // guarda o que o usuário digitou, mesmo que desta vez não tenha sido usado
+      if (!first) Object.assign(hist[hist.length - 1], { given: h.given, read: h.read });
+    }
+    if (!waiting) return { hist, sts };
+    // a linha que está esperando no fim também parte da memória nova
+    const res = C.runLine(sts[sts.length - 1], waiting.src, waiting.input);
+    if (res.needInput) return { hist, sts, partial: res.state };
+    if (!res.ok) return { line: hist.length, error: res.error };
+    record(hist, sts, waiting.src, res, waiting.input);
+    return { hist, sts, finished: true };
+  }
+
+  function sendRedo() {
+    const h = redoLine();
+    if (!redo && redoField.value === shownInput(h)) return; // nada mudou
+    const input = (redo ? redo.input : '') + redoField.value + '\n';
+    const i = history.indexOf(h);
+    const r = rerun(i, input);
+    clearError();
+    if (r.needInput) {
+      redo = { input, partial: r.partial };
+      redoField.value = '';
+      renderOutput();
+      redoField.focus();
+      return;
+    }
+    if (r.error) {
+      const body = history.slice(0, r.line).filter((x) => !x.include).length;
+      const n = header().length + body + 1;
+      resetRedo();
+      renderOutput();
+      showError({ error: `com essa entrada, a linha ${n} não funcionaria: ${r.error}. Os valores anteriores foram mantidos.` });
+    } else {
+      history.splice(0, history.length, ...r.hist);
+      states.splice(0, states.length, ...r.sts);
+      if (waiting && r.partial) waiting.partial = r.partial;
+      if (r.finished) {
+        clearWaiting();
+        els.input.value = '';
+      }
+      last = { ...history[i].res, replay: true };
+      resetRedo();
+      render();
+    }
+    redoField.focus();
+    redoField.select();
+  }
+
+  redoField.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      sendRedo();
+    } else if (e.key === 'Escape') {
+      resetRedo();
+      clearError();
+      renderOutput();
+      redoField.focus();
+      redoField.select();
+    }
+  });
 
   // ------------------------------------------------------------ entrada (scanf)
 
@@ -117,11 +275,15 @@
     stdin.focus();
   }
 
-  function stopWaiting() {
-    if (!waiting) return;
+  function clearWaiting() {
     waiting = null;
     els.input.readOnly = false;
     els.form.classList.remove('is-waiting');
+  }
+
+  function stopWaiting() {
+    if (!waiting) return;
+    clearWaiting();
     renderOutput();
     els.input.focus();
   }
@@ -156,6 +318,7 @@
   });
 
   function undo() {
+    goToEnd(); // desfaz sempre a última linha digitada
     if (waiting) {
       stopWaiting();
       return;
@@ -177,6 +340,8 @@
     states.length = 1;
     positions.clear();
     last = null;
+    step = null;
+    redo = null;
     clearError();
     render();
     els.input.focus();
@@ -191,6 +356,7 @@
       pre.textContent = src + '\n' + ' '.repeat(res.col) + '^';
       els.error.append(pre);
     }
+    if (src === undefined) return; // o erro não é da linha que está na caixa de digitação
     els.form.classList.remove('shake');
     void els.form.offsetWidth; // reinicia a animação
     els.form.classList.add('shake', 'has-error');
@@ -212,29 +378,36 @@
     els.endno.textContent = used + 2;
     els.undo.disabled = history.length === 0;
     els.clear.disabled = history.length === 0;
+    els.back.disabled = stepCount() === 0;
+    els.forward.disabled = stepCount() === bodyLines().length;
   }
 
   function renderLines() {
+    const scroll = els.lines.scrollTop;
     els.lines.innerHTML = '';
     const head = header();
-    const newest = history[history.length - 1]; // destacada, esteja no cabeçalho ou no main
+    const newest = history[history.length - 1];
     const newestInclude = newest && newest.include ? newest.src.trim() : null;
     head.forEach((src, i) => {
       const li = el('li', 'fixed');
       li.title = 'Linha fixa: não pode ser alterada';
-      if (src === newestInclude) {
-        li.classList.add('is-last');
-        li.title = 'Biblioteca incluída: Desfazer a remove';
-      }
+      if (src === newestInclude) li.title = 'Biblioteca incluída: Desfazer a remove';
       li.append(el('span', 'lineno', String(i + 1)));
       const code = el('code');
       code.innerHTML = highlight(src);
       li.append(code);
       els.lines.append(li);
     });
+    const done = stepCount();
+    let currentLine = null;
     bodyLines().forEach((h, i) => {
       const li = el('li', h.ignored ? 'user ignored' : 'user');
-      if (h === newest) li.classList.add('is-last');
+      if (i === done - 1) {
+        li.classList.add('is-current'); // a última linha executada na memória mostrada
+        li.setAttribute('aria-current', 'step');
+        currentLine = li;
+      }
+      if (i >= done) li.classList.add('is-future');
       li.append(el('span', 'lineno', String(head.length + i + 1)));
       const code = el('code');
       code.innerHTML = highlight(INDENT + h.src.trim());
@@ -245,7 +418,18 @@
       }
       els.lines.append(li);
     });
-    els.lines.scrollTop = els.lines.scrollHeight;
+    if (step === null) {
+      els.lines.scrollTop = els.lines.scrollHeight;
+    } else if (!currentLine) {
+      els.lines.scrollTop = 0;
+    } else {
+      // mantém a rolagem, e só mexe nela se a linha destacada estiver fora da vista
+      els.lines.scrollTop = scroll;
+      const box = els.lines.getBoundingClientRect();
+      const line = currentLine.getBoundingClientRect();
+      if (line.top < box.top) els.lines.scrollTop -= box.top - line.top + line.height;
+      else if (line.bottom > box.bottom) els.lines.scrollTop += line.bottom - box.bottom + line.height;
+    }
   }
 
   const visibleChar = (ch) => ({ '\n': "'\\n'", '\t': "'\\t'", ' ': "' '" }[ch] || `'${ch}'`);
@@ -258,23 +442,44 @@
    * painéis ficam por cima dele: assim ocupam exatamente o mesmo espaço.
    */
   function renderOutput() {
-    const st = waiting ? waiting.partial : current();
+    const pending = asking() ? waiting : redo; // scanf parado, à espera de entrada
+    const st = pending ? pending.partial : viewed();
+    const field = asking() ? stdin : redoField;
+    let segs = st.term;
+    let status = asking() ? STATUS.asking : redo ? STATUS.more : null;
+    const h = pending ? null : redoLine();
+    if (h) {
+      // o campo entra no lugar do que tinha sido digitado nesta linha
+      const from = states[history.indexOf(h)].term.length;
+      const at = segs.findIndex((seg, i) => i >= from && seg.k === 'in');
+      segs = [...segs.slice(0, at), { k: 'in', field }, { k: 'in', s: '\n' }, ...segs.slice(at + 1)];
+      status = STATUS.redo;
+    }
 
-    els.io.hidden = !st.term.length && !waiting && !st.in;
+    els.io.hidden = !st.term.length && !pending && !st.in;
     els.io.classList.toggle('is-split', split);
     els.ioSplit.hidden = !split;
     els.ioToggle.setAttribute('aria-checked', String(split));
 
     // no painel único invisível, uma cópia do campo só guarda o espaço dele
-    const field = split ? stdin.cloneNode() : stdin;
-    fillPanel(els.ioJoint, st.term, waiting ? field : outCursor());
-    fillLeftover(els.ioJoint, st, 'Ainda no buffer de entrada (o próximo scanf lê daqui):');
+    const spacer = split ? field.cloneNode() : field;
+    const jointSegs = segs.map((seg) => (seg.field ? { ...seg, field: spacer } : seg));
+    fillPanel(els.ioJoint, jointSegs, pending ? spacer : outCursor());
+    fillStatus(els.ioJoint, status && status.long, !!pending);
+    fillLeftover(els.ioJoint, pending ? '' : st.in, 'Ainda no buffer de entrada (o próximo scanf lê daqui):');
     if (split) {
-      fillPanel(els.ioIn, st.term.filter((seg) => seg.k === 'in'), waiting ? stdin : null);
-      fillLeftover(els.ioIn, st, 'No buffer:');
-      fillPanel(els.ioOut, st.term.filter((seg) => seg.k === 'out'), outCursor());
+      fillPanel(els.ioIn, segs.filter((seg) => seg.k === 'in'), pending ? field : null);
+      fillStatus(els.ioIn, status && status.short, !!pending);
+      fillLeftover(els.ioIn, pending ? '' : st.in, 'No buffer:');
+      fillPanel(els.ioOut, segs.filter((seg) => seg.k === 'out'), outCursor());
     }
   }
+
+  const STATUS = {
+    asking: { long: 'o scanf está esperando: digite e tecle Enter · Esc cancela', short: 'digite e tecle Enter · Esc cancela' },
+    redo: { long: 'para ler outro valor, digite e tecle Enter · ou continue navegando', short: 'Enter lê outro valor' },
+    more: { long: 'o scanf precisa de mais: digite e tecle Enter · Esc mantém o anterior', short: 'falta entrada · Esc desiste' },
+  };
 
   function outCursor() {
     const cursor = el('span', 'out-cursor');
@@ -286,33 +491,37 @@
   function fillPanel(panel, segs, end) {
     const out = panel.querySelector('.out');
     out.innerHTML = '';
-    for (const seg of segs) out.append(el('span', seg.k === 'in' ? 'out-in' : 'out-text', seg.s));
+    for (const seg of segs) out.append(seg.field || el('span', seg.k === 'in' ? 'out-in' : 'out-text', seg.s));
     if (end) out.append(end);
     out.scrollTop = out.scrollHeight;
+  }
 
+  function fillStatus(panel, text, isWaiting) {
     const status = panel.querySelector('.out-status');
-    if (!status) return; // o painel só de saída não espera entrada
-    status.hidden = !waiting;
-    panel.classList.toggle('is-waiting', !!waiting);
+    status.hidden = !text;
+    status.textContent = text || '';
+    status.title = text || '';
+    panel.classList.toggle('is-waiting', isWaiting);
   }
 
   /** O que foi digitado e o scanf ainda não leu. */
-  function fillLeftover(panel, st, label) {
+  function fillLeftover(panel, buffer, label) {
     const box = panel.querySelector('.leftover');
     box.innerHTML = '';
-    box.hidden = !!waiting || !st.in;
+    box.hidden = !buffer;
     if (box.hidden) return;
     const text = el('span', 'leftover-label', label);
     text.title = 'Digitado, mas ainda não lido: o próximo scanf lê daqui';
     box.append(text);
-    for (const ch of st.in) box.append(el('code', 'leftover-char', visibleChar(ch)));
+    for (const ch of buffer) box.append(el('code', 'leftover-char', visibleChar(ch)));
   }
 
   /** Alterna entre o painel único e os separados, sem perder o que está sendo digitado. */
   function toggleSplit() {
     split = !split;
     renderOutput();
-    if (waiting) stdin.focus();
+    if (asking()) stdin.focus();
+    else if (redoLine()) redoField.focus();
   }
 
   function arrange() {
@@ -322,7 +531,7 @@
   }
 
   function renderMemory() {
-    const st = current();
+    const st = viewed();
     const created = new Set(last ? last.created : []);
     const changed = new Set(last ? last.changed : []);
     els.cells.innerHTML = '';
@@ -334,7 +543,8 @@
       box.dataset.name = v.name;
       box.title = 'Arraste para mudar a posição';
       if (v.isArray) box.classList.add('is-array');
-      if (created.has(v.name)) box.classList.add('is-new');
+      // a animação de nascer é só para linhas novas, não ao navegar na linha do tempo
+      if (created.has(v.name) && !last.replay) box.classList.add('is-new');
 
       box.append(el('div', 'var-name', v.name));
       const row = el('div', 'var-cells');
@@ -501,7 +711,23 @@
     }
   });
 
-  els.input.addEventListener('input', () => els.form.classList.remove('has-error'));
+  els.input.addEventListener('input', () => {
+    els.form.classList.remove('has-error');
+    goToEnd(); // a linha nova continua de onde o programa está
+  });
+  for (const [btn, delta] of [[els.back, -1], [els.forward, 1]]) {
+    btn.addEventListener('click', (e) => {
+      move(delta);
+      // com o mouse, o cursor de texto volta para a digitação; com o teclado, o foco fica no botão
+      if (!e.detail) return;
+      if (redoLine()) {
+        redoField.focus();
+        redoField.select();
+      } else {
+        (asking() ? stdin : els.input).focus();
+      }
+    });
+  }
   els.undo.addEventListener('click', undo);
   els.clear.addEventListener('click', clearAll);
   els.arrange.addEventListener('click', arrange);

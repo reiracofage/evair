@@ -17,6 +17,12 @@
       <div class="pane-head">
         <h2 id="code-title">Código</h2>
         <div class="actions">
+          <button type="button" class="step" id="back" title="Voltar uma linha na execução" aria-label="Voltar uma linha na execução">
+            <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M8 1 L2 5 L8 9 z"/></svg>
+          </button>
+          <button type="button" class="step" id="forward" title="Avançar uma linha na execução" aria-label="Avançar uma linha na execução">
+            <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 1 L8 5 L2 9 z"/></svg>
+          </button>
           <button type="button" id="undo" title="Desfaz a última linha (Ctrl+Z)">Desfazer</button>
           <button type="button" id="clear">Limpar</button>
         </div>
@@ -55,7 +61,7 @@
         <div class="output" id="io-joint">
           <div class="output-head">
             <span>Entrada/Saída</span>
-            <span class="out-status" hidden>o scanf está esperando: digite e tecle Enter · Esc cancela</span>
+            <span class="out-status" hidden></span>
           </div>
           <pre class="out" aria-live="polite"></pre>
           <div class="leftover" hidden></div>
@@ -65,7 +71,7 @@
           <div class="output" id="io-in">
             <div class="output-head">
               <span>Entrada</span>
-              <span class="out-status" hidden>digite e tecle Enter · Esc cancela</span>
+              <span class="out-status" hidden></span>
             </div>
             <pre class="out"></pre>
             <div class="leftover" hidden></div>

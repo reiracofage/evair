@@ -29,6 +29,8 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
 - `js/app.js`: a interface. Guarda `history` (linhas) e `states` (memória depois de cada linha).
   As linhas de `#include` ficam no histórico como as outras (`h.include`), mas aparecem no cabeçalho.
   Desfazer só tira o último estado.
+  `step` é a posição na linha do tempo (`null` = acompanha o fim, sem navegar). `viewed()` é o estado mostrado, e
+  `current()` é sempre o do fim, onde as linhas novas rodam.
 - `tests/index.html`: testes do interpretador, abertos no navegador. Em `run([...])`, uma linha
   pode ser `[código, entrada]` para dar entrada ao `scanf`.
 
@@ -48,6 +50,13 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   interface mostra o que sobrou nele.
 - O painel "Entrada/Saída" fica embaixo da memória e só aparece quando há algo nele. A saída
   aparece em branco, e a entrada em amarelo.
+- Os botões ◀ ▶ navegam pelas linhas do `main` sem apagar nada, e mudam a memória e a
+  "Entrada/Saída". Os `#include` não contam como passo. Começar a digitar volta para o fim. Dá para
+  navegar com o `scanf` esperando: o campo some no passado e volta, com o texto, no fim.
+  Ao navegar até uma linha com `scanf` (inclusive a última), um campo permite ler outro valor: `rerun()` executa de novo a
+  linha e as seguintes, com as entradas já digitadas. É tudo ou nada: se alguma linha falhar, nada
+  muda e o erro diz qual foi. Navegar sem teclar Enter mantém os valores.
+  A animação da variável nascendo só toca em linhas novas, nunca ao navegar.
 - O botão "Separar" troca o painel único (padrão) por dois: "Entrada" à esquerda (40%) e "Saída" à
   direita (60%), juntos no mesmo espaço do único. Para isso, o único continua no lugar, invisível,
   e os dois ficam por cima dele.
