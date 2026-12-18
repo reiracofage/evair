@@ -51,13 +51,33 @@
         </div>
       </div>
 
-      <div class="output" id="output" hidden>
-        <div class="output-head">
-          <span>Entrada/Saída</span>
-          <span class="out-status" id="out-status" hidden>o scanf está esperando: digite e tecle Enter · Esc cancela</span>
+      <div class="io" id="io" hidden>
+        <div class="output" id="io-joint">
+          <div class="output-head">
+            <span>Entrada/Saída</span>
+            <span class="out-status" hidden>o scanf está esperando: digite e tecle Enter · Esc cancela</span>
+          </div>
+          <pre class="out" aria-live="polite"></pre>
+          <div class="leftover" hidden></div>
         </div>
-        <pre id="out" class="out" aria-live="polite"></pre>
-        <div class="leftover" id="leftover" hidden></div>
+
+        <div class="io-split" id="io-split" hidden>
+          <div class="output" id="io-in">
+            <div class="output-head">
+              <span>Entrada</span>
+              <span class="out-status" hidden>digite e tecle Enter · Esc cancela</span>
+            </div>
+            <pre class="out"></pre>
+            <div class="leftover" hidden></div>
+          </div>
+          <div class="output" id="io-out">
+            <div class="output-head"><span>Saída</span></div>
+            <pre class="out" aria-live="polite"></pre>
+          </div>
+        </div>
+
+        <button type="button" class="toggle" id="io-toggle" role="switch" aria-checked="false"
+                title="Mostra a entrada e a saída em painéis separados">Separar</button>
       </div>
     </section>
   </main>

@@ -48,6 +48,9 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   interface mostra o que sobrou nele.
 - O painel "Entrada/Saída" fica embaixo da memória e só aparece quando há algo nele. A saída
   aparece em branco, e a entrada em amarelo.
+- O botão "Separar" troca o painel único (padrão) por dois: "Entrada" à esquerda (40%) e "Saída" à
+  direita (60%), juntos no mesmo espaço do único. Para isso, o único continua no lugar, invisível,
+  e os dois ficam por cima dele.
 
 ## Como testar
 

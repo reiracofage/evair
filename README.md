@@ -30,6 +30,7 @@ Abra `index.html` no navegador. Não há dependências nem etapa de build.
   - aceita `%d %i %u %o %x %c %s %f %e %g`, com largura, `*` e os modificadores `hh h l ll z`, e texto fixo no formato, como `"%d/%d"`
   - o buffer de entrada funciona como no C: o que o `scanf` não leu fica para o próximo, e o painel mostra o que sobrou (por exemplo o `'\n'` que um `%c` seguinte leria)
   - erros explicados: faltou o `&`, tipo errado (`%f` com `double*` sugere `%lf`) e `%s` maior que o array (estouro de buffer)
+- o botão **Separar**, no canto do painel "Entrada/Saída", mostra a entrada (40%) e a saída (60%) em painéis lado a lado, no mesmo espaço. Dá para alternar a qualquer momento, até com o `scanf` esperando
 - erros explicados: variável não declarada, leitura de lixo, índice fora do array, ponteiro NULL...
 
 O código já começa dentro do `main`: `#include <stdio.h>`, `int main() {` e o `}` final são linhas fixas.

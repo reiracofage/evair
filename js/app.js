@@ -17,10 +17,12 @@
     arrows: $('#arrows'),
     empty: $('#empty'),
     arrange: $('#arrange'),
-    output: $('#output'),
-    out: $('#out'),
-    outStatus: $('#out-status'),
-    leftover: $('#leftover'),
+    io: $('#io'),
+    ioJoint: $('#io-joint'),
+    ioSplit: $('#io-split'),
+    ioIn: $('#io-in'),
+    ioOut: $('#io-out'),
+    ioToggle: $('#io-toggle'),
   };
 
   // Campo onde se digita a entrada do scanf, dentro do terminal.
@@ -37,6 +39,7 @@
   let recall = null; // posição ao navegar no histórico com ↑ e ↓
   // Linha parada esperando entrada do scanf: { src, input já digitado, partial: estado parcial }
   let waiting = null;
+  let split = false; // entrada e saída em painéis separados?
 
   // Posições escolhidas pelo usuário ao arrastar: nome da variável -> { x, y }.
   // Variáveis sem posição seguem o arranjo automático, abaixo das arrastadas.
@@ -250,31 +253,66 @@
   /**
    * O terminal: o que o programa imprimiu (em branco) e o que foi digitado
    * para o scanf (em amarelo). O painel só aparece quando há algo nele.
+   *
+   * No modo separado, o painel único continua no lugar, invisível, e os dois
+   * painéis ficam por cima dele: assim ocupam exatamente o mesmo espaço.
    */
   function renderOutput() {
     const st = waiting ? waiting.partial : current();
 
-    els.out.innerHTML = '';
-    els.output.hidden = !st.term.length && !waiting && !st.in;
-    els.output.classList.toggle('is-waiting', !!waiting);
-    els.outStatus.hidden = !waiting;
-    for (const seg of st.term) els.out.append(el('span', seg.k === 'in' ? 'out-in' : 'out-text', seg.s));
-    if (waiting) {
-      els.out.append(stdin);
-    } else {
-      const cursor = el('span', 'out-cursor');
-      cursor.title = 'Aqui entra o próximo texto impresso';
-      els.out.append(cursor);
-    }
-    els.out.scrollTop = els.out.scrollHeight;
+    els.io.hidden = !st.term.length && !waiting && !st.in;
+    els.io.classList.toggle('is-split', split);
+    els.ioSplit.hidden = !split;
+    els.ioToggle.setAttribute('aria-checked', String(split));
 
-    // o que foi digitado e o scanf ainda não leu
-    els.leftover.hidden = waiting || !st.in;
-    els.leftover.innerHTML = '';
-    if (!waiting && st.in) {
-      els.leftover.append(el('span', 'leftover-label', 'Ainda no buffer de entrada (o próximo scanf lê daqui):'));
-      for (const ch of st.in) els.leftover.append(el('code', 'leftover-char', visibleChar(ch)));
+    // no painel único invisível, uma cópia do campo só guarda o espaço dele
+    const field = split ? stdin.cloneNode() : stdin;
+    fillPanel(els.ioJoint, st.term, waiting ? field : outCursor());
+    fillLeftover(els.ioJoint, st, 'Ainda no buffer de entrada (o próximo scanf lê daqui):');
+    if (split) {
+      fillPanel(els.ioIn, st.term.filter((seg) => seg.k === 'in'), waiting ? stdin : null);
+      fillLeftover(els.ioIn, st, 'No buffer:');
+      fillPanel(els.ioOut, st.term.filter((seg) => seg.k === 'out'), outCursor());
     }
+  }
+
+  function outCursor() {
+    const cursor = el('span', 'out-cursor');
+    cursor.title = 'Aqui entra o próximo texto impresso';
+    return cursor;
+  }
+
+  /** Mostra pedaços do terminal num painel, com o campo de entrada ou o cursor no fim. */
+  function fillPanel(panel, segs, end) {
+    const out = panel.querySelector('.out');
+    out.innerHTML = '';
+    for (const seg of segs) out.append(el('span', seg.k === 'in' ? 'out-in' : 'out-text', seg.s));
+    if (end) out.append(end);
+    out.scrollTop = out.scrollHeight;
+
+    const status = panel.querySelector('.out-status');
+    if (!status) return; // o painel só de saída não espera entrada
+    status.hidden = !waiting;
+    panel.classList.toggle('is-waiting', !!waiting);
+  }
+
+  /** O que foi digitado e o scanf ainda não leu. */
+  function fillLeftover(panel, st, label) {
+    const box = panel.querySelector('.leftover');
+    box.innerHTML = '';
+    box.hidden = !!waiting || !st.in;
+    if (box.hidden) return;
+    const text = el('span', 'leftover-label', label);
+    text.title = 'Digitado, mas ainda não lido: o próximo scanf lê daqui';
+    box.append(text);
+    for (const ch of st.in) box.append(el('code', 'leftover-char', visibleChar(ch)));
+  }
+
+  /** Alterna entre o painel único e os separados, sem perder o que está sendo digitado. */
+  function toggleSplit() {
+    split = !split;
+    renderOutput();
+    if (waiting) stdin.focus();
   }
 
   function arrange() {
@@ -467,6 +505,7 @@
   els.undo.addEventListener('click', undo);
   els.clear.addEventListener('click', clearAll);
   els.arrange.addEventListener('click', arrange);
+  els.ioToggle.addEventListener('click', toggleSplit);
 
   new ResizeObserver(drawArrows).observe(els.inner);
   window.addEventListener('resize', drawArrows);
