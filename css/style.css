@@ -58,7 +58,7 @@ button {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 3fr minmax(340px, 2fr);
+  grid-template-columns: minmax(340px, 2fr) 3fr;
 }
 
 .pane {
@@ -70,7 +70,7 @@ button {
 
 .code-pane {
   background: var(--panel);
-  border-left: 1px solid var(--line);
+  border-right: 1px solid var(--line);
 }
 
 .pane-head {
@@ -493,8 +493,8 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 /* ------------------------------------------------------------ telas estreitas */
 
 @media (max-width: 800px) {
-  .split { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
-  .code-pane { border-left: 0; border-top: 1px solid var(--line); }
+  .split { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .code-pane { border-right: 0; border-bottom: 1px solid var(--line); }
   .lines { max-height: 30vh; }
   .tagline { display: none; }
 }

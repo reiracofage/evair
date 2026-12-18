@@ -1,4 +1,4 @@
-# movibes
+# evair
 
 Página web que mostra a memória de um programa em C enquanto ele é digitado, uma linha por vez.
 É uma ferramenta para ensinar memória, ponteiros e entrada/saída em C.
@@ -55,9 +55,9 @@ O Firefox é snap: ele não lê `/tmp`, então copie os arquivos para dentro de 
 Use um perfil separado, porque o Firefox do usuário costuma estar aberto:
 
 ```
-P=~/snap/firefox/common; rm -rf $P/movibes-test; cp -r . $P/movibes-test; mkdir -p $P/prof
+P=~/snap/firefox/common; rm -rf $P/evair-test; cp -r . $P/evair-test; mkdir -p $P/prof
 firefox --headless --no-remote --profile $P/prof --screenshot $P/shot.png \
-  --window-size 1000,2000 "file://$P/movibes-test/tests/index.html"
+  --window-size 1000,2000 "file://$P/evair-test/tests/index.html"
 ```
 
 O título e o topo da página dizem quantos testes passaram. Para conferir a interface, faça uma cópia

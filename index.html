@@ -3,16 +3,39 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>movibes · veja a memória do seu código C</title>
+  <title>evair · veja a memória do seu código C</title>
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
   <header class="top">
-    <span class="logo">movibes</span>
+    <span class="logo">evair</span>
     <span class="tagline">escreva C, uma linha por vez, e veja a memória mudar</span>
   </header>
 
   <main class="split">
+    <section class="pane code-pane" aria-labelledby="code-title">
+      <div class="pane-head">
+        <h2 id="code-title">Código</h2>
+        <div class="actions">
+          <button type="button" id="undo" title="Desfaz a última linha (Ctrl+Z)">Desfazer</button>
+          <button type="button" id="clear">Limpar</button>
+        </div>
+      </div>
+
+      <ol id="lines" class="lines"></ol>
+
+      <form id="entry" class="entry" autocomplete="off">
+        <span class="lineno" id="nextno">1</span>
+        <input id="input" spellcheck="false" aria-label="Próxima linha de código C"
+               placeholder="int evair = 42;">
+        <button type="submit" title="Executar a linha (Enter)">Enter ↵</button>
+      </form>
+      <div class="closing" title="Linha fixa: não pode ser alterada">
+        <span class="lineno" id="endno">4</span><code>}</code>
+      </div>
+      <div id="error" class="error" role="alert" hidden></div>
+    </section>
+
     <section class="pane mem-pane" aria-labelledby="mem-title">
       <div class="pane-head">
         <h2 id="mem-title">Memória</h2>
@@ -36,29 +59,6 @@
         <pre id="out" class="out" aria-live="polite"></pre>
         <div class="leftover" id="leftover" hidden></div>
       </div>
-    </section>
-
-    <section class="pane code-pane" aria-labelledby="code-title">
-      <div class="pane-head">
-        <h2 id="code-title">Código</h2>
-        <div class="actions">
-          <button type="button" id="undo" title="Desfaz a última linha (Ctrl+Z)">Desfazer</button>
-          <button type="button" id="clear">Limpar</button>
-        </div>
-      </div>
-
-      <ol id="lines" class="lines"></ol>
-
-      <form id="entry" class="entry" autocomplete="off">
-        <span class="lineno" id="nextno">1</span>
-        <input id="input" spellcheck="false" aria-label="Próxima linha de código C"
-               placeholder="int evair = 42;">
-        <button type="submit" title="Executar a linha (Enter)">Enter ↵</button>
-      </form>
-      <div class="closing" title="Linha fixa: não pode ser alterada">
-        <span class="lineno" id="endno">4</span><code>}</code>
-      </div>
-      <div id="error" class="error" role="alert" hidden></div>
     </section>
   </main>
 
