@@ -266,6 +266,8 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 }
 
 .entry:focus-within { border-color: var(--accent); }
+/* o programa está na próxima linha, a ser digitada */
+.entry.is-current { background: color-mix(in srgb, var(--accent) 16%, var(--field)); box-shadow: inset 3px 0 var(--accent); }
 .entry.has-error { border-color: var(--danger); }
 .entry .lineno { color: var(--accent); }
 

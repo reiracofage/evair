@@ -41,19 +41,21 @@
   const redoField = inputField('Outra entrada para o scanf desta linha');
 
   // history[i] é a i-ésima linha digitada; states[i + 1] é a memória depois dela.
+  // h.res.trace são os passos que ela executou: um, ou vários se fechou um while.
   // As linhas de #include (h.include) aparecem no cabeçalho, não dentro do main.
   const history = [];
   const states = [C.createState()];
   let last = null; // resultado da linha em exibição, para destacar o que mudou
-  // Linha do tempo: quantas linhas do main estão executadas na tela, ou null para
-  // acompanhar a última. Só muda o que é mostrado: linhas novas rodam sempre no fim.
+  // Linha do tempo: quantos passos (veja steps) estão executados na tela, ou null para
+  // acompanhar o último. Só muda o que é mostrado: linhas novas rodam sempre no fim.
   let step = null;
   let recall = null; // posição ao navegar no histórico com ↑ e ↓
-  // Linha parada esperando entrada do scanf: { src, input já digitado, partial: estado parcial }
+  // Linha parada esperando entrada do scanf: { src, input já digitado, res: resultado parcial }
   let waiting = null;
   // Releitura que precisa de mais entrada: { i: a linha trocada, src: o código novo dela, ou null se
   // só a entrada mudou, inputs: Map(linha -> texto já digitado),
-  // at: a linha que está pedindo, used: o que ela já recebeu, partial: estado parcial }
+  // at: a linha que está pedindo, used: o que ela já recebeu, partial: estado parcial,
+  // line: a linha do scanf, que num while pode ser anterior a at }
   let redo = null;
   let split = false; // entrada e saída em painéis separados?
 
@@ -71,18 +73,28 @@
   ];
   const bodyLines = () => history.filter((h) => !h.include);
 
-  const stepCount = () => (step === null ? bodyLines().length : step);
-  /** A memória mostrada na tela, que pode ser a de uma linha anterior. */
+  /**
+   * Os passos da linha do tempo: cada visita do programa a uma linha do main. Num while, a
+   * mesma linha é visitada uma vez por volta. Com o scanf esperando, inclui o que já rodou.
+   */
+  const steps = () => [
+    ...bodyLines().flatMap((h) => h.res.trace),
+    ...(waiting ? waiting.res.trace : []),
+  ];
+  const stepCount = () => (step === null ? steps().length : step);
+  /** O passo do passado em exibição, ou null. */
+  const viewedStep = () => (step ? steps()[step - 1] : null);
+  /** A memória mostrada na tela, que pode ser a de um passo anterior. */
   const viewed = () => {
-    if (step === null) return current();
-    return step === 0 ? states[0] : states[history.indexOf(bodyLines()[step - 1]) + 1];
+    if (step === null) return waiting ? waiting.res.state : current();
+    return step === 0 ? states[0] : viewedStep().state;
   };
   /** O scanf está esperando, e o campo dele está na tela? (Ao voltar no tempo, ele some.) */
   const asking = () => !!waiting && step === null;
-  /** A linha do passado em exibição, se o scanf dela leu algo digitado e pode ler de novo. */
-  const redoLine = () => {
-    const h = step ? bodyLines()[step - 1] : null;
-    return h && h.input ? h : null;
+  /** O passo em exibição, se o scanf dele leu algo digitado e pode ler de novo. */
+  const redoStep = () => {
+    const v = viewedStep();
+    return v && v.typed.length && v.owner < history.length ? v : null;
   };
   // As linhas do usuário ficam dentro do main: são mostradas com esta indentação.
   const INDENT = '    ';
@@ -97,7 +109,7 @@
 
   const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-  const TOKEN_RE = /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)|\b(0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*)\b|\b(bool|_Bool|true|false|int|char|short|long|float|double|unsigned|signed|const|void|return|if|else|sizeof|NULL|main)\b|\b([A-Za-z_]\w*)\b(?=\s*\()/g;
+  const TOKEN_RE = /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)|\b(0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*)\b|\b(bool|_Bool|true|false|int|char|short|long|float|double|unsigned|signed|const|void|return|if|else|while|sizeof|NULL|main)\b|\b([A-Za-z_]\w*)\b(?=\s*\()/g;
 
   function highlight(src) {
     return escapeHtml(src).replace(TOKEN_RE, (m, com, str, num, kw) => {
@@ -111,12 +123,14 @@
   const listNames = (names) => names.join(', ').replace(/, ([^,]*)$/, ' e $1');
 
   /** O que aconteceu no controle de fluxo da linha, para mostrar ao lado dela. */
-  function flowNote({ conds = [], skipped, elseRan, ended = [] }) {
+  function flowNote({ conds = [], lap, laps, skipped, elseRan, ended = [] }) {
     const notes = [];
     if (ended.length) notes.push(`${listNames(ended)} ${ended.length > 1 ? 'deixam' : 'deixa'} de existir`);
     if (conds.length) notes.push(conds.map((c) => (c ? 'verdadeiro' : 'falso')).join(', '));
     else if (skipped) notes.push('não executada');
     else if (elseRan) notes.push('executa o else');
+    if (laps) notes.push(laps === 1 ? 'fim após 1 volta' : `fim após ${laps} voltas`);
+    if (lap) notes.push(`volta ${lap}`);
     return notes.join(' · ');
   }
 
@@ -139,21 +153,22 @@
     }
     clearError();
     if (!src.trim()) return;
-    commit(src, res, '');
+    commit(src, res);
   }
 
   /** Guarda uma linha executada, no fim dos históricos dados. */
-  function record(hist, sts, src, res, input) {
+  function record(hist, sts, src, res) {
+    const { input } = res;
     // o texto que o scanf leu, que pode ter vindo da sobra de uma linha anterior
-    const all = sts[sts.length - 1].in + input;
+    const all = sts[sts.length - 1].in + (input || '');
     const used = all.slice(0, all.length - res.state.in.length);
     const read = used && (used.trimStart() || used).replace(/\n?$/, '\n');
-    hist.push({ src, ignored: !!res.ignored, include: res.included || null, res, input, given: input, read });
+    hist.push({ src, ignored: !!res.ignored, include: res.included || null, res, given: input, read });
     sts.push(res.state);
   }
 
-  function commit(src, res, input) {
-    record(history, states, src, res, input);
+  function commit(src, res) {
+    record(history, states, src, res);
     last = res;
     els.input.value = '';
     recall = null;
@@ -162,15 +177,15 @@
 
   // ------------------------------------------------------------ linha do tempo
 
-  /** Volta (-1) ou avança (+1) uma linha do main. Os #include não são executados: ficam de fora. */
+  /** Volta (-1) ou avança (+1) um passo. Os #include não são executados: ficam de fora. */
   function move(delta) {
-    const lines = bodyLines();
+    const all = steps();
     const n = stepCount() + delta;
-    if (n < 0 || n > lines.length) return;
+    if (n < 0 || n > all.length) return;
     // Ao chegar no fim, continua navegando, para poder reler um scanf na última linha.
     // Com outro scanf esperando no fim, é o campo dele que precisa aparecer.
-    step = n === lines.length && waiting ? null : n;
-    last = n ? { ...lines[n - 1].res, replay: true } : null;
+    step = n === all.length && waiting ? null : n;
+    last = n ? { ...all[n - 1], replay: true } : null;
     clearError();
     resetRedo();
     render();
@@ -186,20 +201,20 @@
 
   // ------------------------------------------------------------ reler um scanf do passado
 
-  const shownInput = (h) => h.input.replace(/\n$/, '').replace(/\n/g, ' ');
+  const shownInput = (v) => v.typed.join('').replace(/\n$/, '').replace(/\n/g, ' ');
 
   /** Descarta o que foi digitado na releitura e volta a mostrar a entrada que está valendo. */
   function resetRedo() {
     redo = null;
-    const h = redoLine();
-    redoField.value = h ? shownInput(h) : '';
+    const v = redoStep();
+    redoField.value = v ? shownInput(v) : '';
   }
 
   /**
    * Executa de novo a linha i e todas as seguintes. `inputs` traz a entrada nova de cada
    * linha (posição no histórico -> texto). As outras leem do buffer, se sobrou algo; senão,
    * recebem o que o usuário já tinha digitado para elas. Se ainda faltar entrada (por
-   * exemplo, num scanf que antes era pulado por um if), devolve { needInput, at, used, partial }.
+   * exemplo, num scanf que antes era pulado por um if, ou se um while der mais voltas), devolve { needInput, at, used, partial, line }.
    * Se `src` não for null, é o código novo da linha i.
    * Não altera nada: devolve os novos históricos, ou { error, line } se alguma linha falhar.
    */
@@ -213,23 +228,29 @@
       const code = at === i && src !== null ? src : h.src;
       let used = '';
       let res = C.runLine(from, code, used);
-      for (const text of typed === undefined ? [h.given, h.read] : [typed]) {
-        if (!res.needInput || !text) continue;
+      const texts = (typed === undefined ? [h.given, h.read] : [typed]).filter(Boolean);
+      for (const text of texts) {
+        if (!res.needInput) break;
         used = text;
         res = C.runLine(from, code, used);
       }
-      if (res.needInput) return { needInput: true, at, used, partial: res.state };
-      if (!res.ok) return { line: at, error: res.error };
-      record(hist, sts, code, res, used);
+      if (res.needInput) {
+        // nada bastou (um while pode dar mais voltas que antes): continua do que foi digitado
+        [used = ''] = texts;
+        res = C.runLine(from, code, used);
+        return { needInput: true, at, used, partial: res.state, line: res.line };
+      }
+      if (!res.ok) return { line: res.line, error: res.error };
+      record(hist, sts, code, res);
       // guarda o que o usuário digitou, mesmo que desta vez não tenha sido usado
       if (typed === undefined) Object.assign(hist[at], { given: h.given, read: h.read });
     }
     if (!waiting) return { hist, sts };
     // a linha que está esperando no fim também parte da memória nova
     const res = C.runLine(sts[sts.length - 1], waiting.src, waiting.input);
-    if (res.needInput) return { hist, sts, partial: res.state };
-    if (!res.ok) return { line: hist.length, error: res.error };
-    record(hist, sts, waiting.src, res, waiting.input);
+    if (res.needInput) return { hist, sts, res };
+    if (!res.ok) return { line: res.line, error: res.error };
+    record(hist, sts, waiting.src, res);
     return { hist, sts, finished: true };
   }
 
@@ -237,20 +258,29 @@
   const lineNumber = (i) => header().length + history.slice(0, i).filter((h) => !h.include).length + 1;
 
   function sendRedo() {
-    const h = redoLine();
-    if (!redo && redoField.value === shownInput(h)) return; // nada mudou
-    const i = redo ? redo.i : history.indexOf(h);
+    const v = redoStep();
+    if (!redo && redoField.value === shownInput(v)) return; // nada mudou
+    const i = redo ? redo.i : v.owner;
     const inputs = new Map(redo ? redo.inputs : []);
-    inputs.set(redo ? redo.at : i, (redo ? redo.used : '') + redoField.value + '\n');
+    const text = redoField.value + '\n';
+    if (redo) {
+      inputs.set(redo.at, redo.used + text);
+    } else {
+      // a linha que fecha um while pode ter lido várias entradas, uma por volta: troca só a deste passo
+      const all = history[i].res.trace.flatMap((x) => x.typed);
+      all.splice(v.typedAt, v.typed.length, text);
+      inputs.set(i, all.join(''));
+    }
     retry(i, inputs, redo ? redo.src : null);
   }
 
   /** Tenta refazer o programa a partir da linha i, com outras entradas ou outro código nela. */
   function retry(i, inputs, src) {
+    const before = viewedStep();
     const r = rerun(i, inputs, src);
     clearError();
     if (r.needInput) {
-      redo = { i, src, inputs, at: r.at, used: r.used, partial: r.partial };
+      redo = { i, src, inputs, at: r.at, used: r.used, partial: r.partial, line: r.line };
       redoField.value = '';
       renderOutput();
       redoField.focus();
@@ -265,12 +295,15 @@
     } else {
       history.splice(0, history.length, ...r.hist);
       states.splice(0, states.length, ...r.sts);
-      if (waiting && r.partial) waiting.partial = r.partial;
+      if (waiting && r.res) waiting.res = r.res;
       if (r.finished) {
         clearWaiting();
         els.input.value = '';
       }
-      last = { ...history[i].res, replay: true };
+      // continua no mesmo passo; se as voltas mudaram e ele virou outro, vai para a primeira visita à linha
+      const all = steps();
+      if (!all[step - 1] || all[step - 1].line !== before.line) step = all.findIndex((v) => v.line === before.line) + 1;
+      last = { ...all[step - 1], replay: true };
       resetRedo();
       render();
     }
@@ -280,7 +313,7 @@
   /** Põe o cursor no campo da linha em exibição, se houver: o do scanf ou o de uma constante. */
   function focusField(preferConst) {
     const inCode = els.lines.querySelector('.const');
-    const inTerm = redo || redoLine() ? redoField : null;
+    const inTerm = redo || redoStep() ? redoField : null;
     const field = preferConst ? inCode || inTerm : inTerm || inCode;
     if (!field) return false;
     field.focus();
@@ -289,7 +322,7 @@
   }
 
   function cancelRedo() {
-    const inCode = !redoLine();
+    const inCode = !redoStep();
     resetRedo();
     clearError();
     render();
@@ -308,7 +341,10 @@
   // ------------------------------------------------------------ trocar uma constante do passado
 
   /** As constantes atribuídas pela linha em exibição, ao navegar: int a = 10; ou a = 10; */
-  const constsOf = (h) => (step && h === bodyLines()[step - 1] && h.res.consts) || [];
+  const constsOf = (h) => {
+    const v = viewedStep();
+    return (v && h === history[v.line] && v.consts) || [];
+  };
 
   /** A linha em exibição, com um campo no lugar de cada constante. */
   function editableCode(h) {
@@ -378,10 +414,11 @@
   // ------------------------------------------------------------ entrada (scanf)
 
   function startWaiting(src, res) {
-    waiting = { src, input: '', partial: res.state };
+    waiting = { src, input: '', res };
+    last = { ...res.trace[res.trace.length - 1], replay: true };
     els.input.readOnly = true;
     els.form.classList.add('is-waiting');
-    renderOutput();
+    render();
     stdin.value = '';
     stdin.focus();
   }
@@ -395,7 +432,8 @@
   function stopWaiting() {
     if (!waiting) return;
     clearWaiting();
-    renderOutput();
+    last = null;
+    render();
     els.input.focus();
   }
 
@@ -404,19 +442,20 @@
     const res = C.runLine(current(), waiting.src, waiting.input + typed);
     if (res.needInput) {
       waiting.input += typed;
-      waiting.partial = res.state;
+      waiting.res = res;
+      last = { ...res.trace[res.trace.length - 1], replay: true };
       stdin.value = '';
-      renderOutput();
+      render();
       stdin.focus();
       return;
     }
-    const { src, input } = waiting;
+    const { src } = waiting;
     stopWaiting();
     if (!res.ok) {
       showError(res, src);
       return;
     }
-    commit(src, res, input + typed);
+    commit(src, res);
   }
 
   stdin.addEventListener('keydown', (e) => {
@@ -461,10 +500,15 @@
   function showError(res, src) {
     els.error.hidden = false;
     els.error.innerHTML = '';
-    els.error.append(el('strong', null, 'Erro: '), document.createTextNode(res.error));
+    let text = res.error;
+    if (res.line < history.length) {
+      // o erro apareceu numa linha anterior, repetida por um laço
+      text = `na linha ${lineNumber(res.line)}${res.lap ? `, na volta ${res.lap} do laço` : ''}: ${text}`;
+    }
+    els.error.append(el('strong', null, 'Erro: '), document.createTextNode(text));
     if (typeof res.col === 'number') {
       const pre = el('pre');
-      pre.textContent = src + '\n' + ' '.repeat(res.col) + '^';
+      pre.textContent = (res.line < history.length ? history[res.line].src : src) + '\n' + ' '.repeat(res.col) + '^';
       els.error.append(pre);
     }
     if (src === undefined) return; // o erro não é da linha que está na caixa de digitação
@@ -491,7 +535,7 @@
     els.undo.disabled = history.length === 0;
     els.clear.disabled = history.length === 0;
     els.back.disabled = stepCount() === 0;
-    els.forward.disabled = stepCount() === bodyLines().length;
+    els.forward.disabled = stepCount() === steps().length;
   }
 
   /** Recua a caixa de digitação conforme os blocos abertos. Um } já volta para fora. */
@@ -517,24 +561,36 @@
       li.append(code);
       els.lines.append(li);
     });
+    const all = steps();
     const done = stepCount();
+    let now = done ? all[done - 1].at : -1; // a linha destacada
+    while (history[now] && history[now].include) now++;
+    // se é a próxima linha, ainda não digitada, o destaque vai para a caixa de digitação
+    els.form.classList.toggle('is-current', now === history.length);
+    // a última visita a cada linha até aqui, e a próxima, se houver
+    const past = new Map(all.slice(0, done).map((v) => [v.line, v]));
+    const next = new Map(all.slice(done).reverse().map((v) => [v.line, v]));
     let currentLine = null;
-    bodyLines().forEach((h, i) => {
+    history.forEach((h, i) => {
+      if (h.include) return;
       const li = el('li', h.ignored ? 'user ignored' : 'user');
-      if (i === done - 1) {
+      // num while, as linhas abaixo da atual ainda vão rodar nesta volta
+      const isFuture = !past.has(i) || (i > now && next.has(i));
+      const v = (isFuture ? next : past).get(i);
+      if (i === now) {
         li.classList.add('is-current'); // a última linha executada na memória mostrada
         li.setAttribute('aria-current', 'step');
         currentLine = li;
       }
-      if (i >= done) li.classList.add('is-future');
-      li.append(el('span', 'lineno', String(head.length + i + 1)));
+      if (isFuture && i !== now) li.classList.add('is-future');
+      li.append(el('span', 'lineno', String(lineNumber(i))));
       li.append(editableCode(h));
       if (h.ignored) {
         li.title = 'Esta linha não muda a memória';
         li.append(el('span', 'note', 'sem efeito na memória'));
       }
-      const note = flowNote(h.res);
-      if (h.res.skipped) {
+      const note = flowNote(v);
+      if (v.skipped) {
         li.classList.add('skipped');
         li.title = 'Esta linha foi pulada: a condição não permitiu chegar nela';
       }
@@ -542,7 +598,7 @@
       else if (constsOf(h).length) li.append(el('span', 'note', 'Enter muda o valor'));
       els.lines.append(li);
     });
-    if (step === null) {
+    if (step === null && !(waiting && currentLine)) {
       els.lines.scrollTop = els.lines.scrollHeight;
     } else if (!currentLine) {
       els.lines.scrollTop = 0;
@@ -567,16 +623,16 @@
    */
   function renderOutput() {
     const pending = asking() ? waiting : redo; // scanf parado, à espera de entrada
-    const st = pending ? pending.partial : viewed();
+    const st = redo ? redo.partial : viewed();
     const field = asking() ? stdin : redoField;
     let segs = st.term;
     let status = asking() ? STATUS.asking : redo ? moreStatus() : null;
-    const h = pending ? null : redoLine();
-    if (h) {
-      // o campo entra no lugar do que tinha sido digitado nesta linha
-      const from = states[history.indexOf(h)].term.length;
+    const v = pending ? null : redoStep();
+    if (v) {
+      // o campo entra no lugar do que tinha sido digitado neste passo
+      const from = v.termFrom;
       const at = segs.findIndex((seg, i) => i >= from && seg.k === 'in');
-      segs = [...segs.slice(0, at), { k: 'in', field }, { k: 'in', s: '\n' }, ...segs.slice(at + 1)];
+      segs = [...segs.slice(0, at), { k: 'in', field }, { k: 'in', s: '\n' }, ...segs.slice(at + 1).filter((seg) => seg.k !== 'in')];
       status = STATUS.redo;
     }
 
@@ -607,8 +663,8 @@
 
   /** A releitura parou: falta entrada na própria linha ou num scanf mais adiante. */
   function moreStatus() {
-    if (history[redo.at] === redoLine()) return STATUS.more;
-    const n = lineNumber(redo.at);
+    if (redo.line === viewedStep().line) return STATUS.more;
+    const n = lineNumber(redo.line);
     return {
       long: `o scanf da linha ${n} precisa de entrada: digite e tecle Enter · Esc mantém o anterior`,
       short: `linha ${n}: falta entrada · Esc desiste`,
@@ -655,7 +711,7 @@
     split = !split;
     renderOutput();
     if (asking()) stdin.focus();
-    else if (redo || redoLine()) redoField.focus();
+    else if (redo || redoStep()) redoField.focus();
   }
 
   function arrange() {

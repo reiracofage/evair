@@ -9,18 +9,21 @@
  *   - expressões com operadores aritméticos, lógicos, bit a bit,
  *     comparações, casts, sizeof, & (endereço) e * (conteúdo)
  *   - saída: printf, puts e putchar; entrada: scanf
- *   - if, else if e else, com ou sem chaves, e blocos { } com escopo próprio
+ *   - if, else if, else e while, com ou sem chaves, e blocos { } com escopo próprio
  *     (a condição precisa ser um booleano: mais estrito que o C)
  *   - #include de math.h, string.h, stdlib.h e stdbool.h, que liberam as suas
  *     funções e constantes (bool, true e false só existem com a stdbool.h)
  *
- * O estado é um objeto simples: { vars: [...], nextAddr, out, in, term, libs, rng, ctl, dead }.
+ * O estado é um objeto simples: { vars: [...], nextAddr, out, in, term, libs, rng, ctl, dead,
+ *   lines, code }.
  *   libs: as bibliotecas incluídas além da stdio.h, na ordem
  *   rng:  o estado do rand(), ou null se ainda não foi usado
  *   out:  tudo o que o programa já imprimiu
  *   in:   o que foi digitado e ainda não foi lido (o buffer do stdin)
  *   term: o terminal, em pedaços { k: 'out' | 'in', s }, na ordem em que apareceram
  *   ctl:  a pilha de blocos e ifs ainda abertos (veja "controle de fluxo")
+ *   lines: quantas linhas já foram executadas
+ *   code: os passos já digitados de um while ainda aberto, { st, line, indent }, para repeti-los
  *   dead: as variáveis de blocos que já terminaram, { name, addr, end }, para explicar
  *         ponteiros que sobraram. Os endereços delas não são reaproveitados.
  * runLine() nunca altera o estado recebido: devolve um novo estado, ou um erro.
@@ -86,7 +89,7 @@
 
   /** Lançado quando o scanf precisa de mais entrada do que a já digitada. */
   class NeedInput {}
-  const CONTROL = new Set(['for', 'while', 'do', 'switch', 'case', 'default', 'break', 'continue', 'goto']);
+  const CONTROL = new Set(['for', 'do', 'switch', 'case', 'default', 'break', 'continue', 'goto']);
 
   const INT_T = { base: 'int', unsigned: false, ptr: 0 };
   const LONG_T = { base: 'long', unsigned: false, ptr: 0 };
@@ -310,21 +313,15 @@
         if (this.is('(')) this.rejectElseCondition();
         return { k: 'else', pos: t.pos };
       }
-      if (this.accept('if')) {
-        this.expect('(', "a condição do if fica entre parênteses, como if (x > 0)");
-        if (this.is(')')) throw new CError('faltou a condição do if', this.peek().pos);
-        const c = this.parseExpr();
-        this.expect(')', "faltou fechar a condição do if com ')'");
-        if (this.is('then')) throw new CError("em C não existe 'then': depois da condição vem direto a instrução ou {", this.peek().pos);
-        return { k: 'if', c, pos: t.pos };
-      }
+      if (this.accept('if')) return { k: 'if', c: this.parseCondition('if'), pos: t.pos };
+      if (this.accept('while')) return { k: 'while', c: this.parseCondition('while'), pos: t.pos };
       if (this.accept('return')) {
         if (!this.is(';')) this.parseExpr();
         this.expect(';', "faltou o ';' no fim do return");
         return { k: 'return', pos: t.pos };
       }
       if (t.k === 'id' && CONTROL.has(t.v)) {
-        throw new CError(`'${t.v}' ainda não é suportado: por enquanto, do controle de fluxo só há if e else`, t.pos);
+        throw new CError(`'${t.v}' ainda não é suportado: por enquanto, do controle de fluxo só há if, else e while`, t.pos);
       }
       if (t.k === 'id' && ['struct', 'union', 'enum', 'typedef'].includes(t.v)) {
         throw new CError(`'${t.v}' ainda não é suportado`, t.pos);
@@ -339,6 +336,18 @@
       const e = this.parseExpr();
       this.expect(';', "faltou o ';' no fim da instrução");
       return { k: 'expr', e };
+    }
+
+    /** A condição entre parênteses de um if ou while. */
+    parseCondition(word) {
+      this.expect('(', `a condição do ${word} fica entre parênteses, como ${word} (x > 0)`);
+      if (this.is(')')) throw new CError(`faltou a condição do ${word}`, this.peek().pos);
+      const c = this.parseExpr();
+      this.expect(')', `faltou fechar a condição do ${word} com ')'`);
+      for (const w of ['then', 'do']) {
+        if (this.is(w)) throw new CError(`em C não se usa '${w}' aqui: depois da condição vem direto a instrução ou {`, this.peek().pos);
+      }
+      return c;
     }
 
     /** else (x > 0) { ... }: o else não tem condição. Um else (x) = 1; continua valendo. */
@@ -604,7 +613,7 @@
   const MAX_ARRAY = 64;
 
   function createState() {
-    return { vars: [], nextAddr: STACK_START, out: '', in: '', term: [], libs: [], rng: null, ctl: [], dead: [] };
+    return { vars: [], nextAddr: STACK_START, out: '', in: '', term: [], libs: [], rng: null, ctl: [], dead: [], lines: 0, code: [] };
   }
 
   function cloneState(s) {
@@ -618,6 +627,8 @@
       rng: s.rng && { buf: [...s.rng.buf] },
       ctl: s.ctl.map((f) => (f.names ? { ...f, names: [...f.names] } : { ...f })),
       dead: [...s.dead],
+      lines: s.lines,
+      code: [...s.code],
     };
   }
 
@@ -652,6 +663,9 @@
    *   { k: 'if', run, cond, stage, indent }
    *       run:   o próprio if foi alcançado?
    *       stage: 'then' ou 'else' esperando a instrução; 'after' esperando um possível else
+   *   { k: 'while', run, cond, pc, lap, indent }  esperando o corpo
+   *       pc:  a posição do while em state.code, para onde ele volta
+   *       lap: o número da volta atual
    * indent é o recuo da linha que abriu cada um, só para a interface.
    */
 
@@ -673,6 +687,7 @@
   function isRunning(state) {
     const f = state.ctl[state.ctl.length - 1];
     if (!f) return true;
+    if (f.k === 'while') return f.run && f.cond;
     if (f.k === 'block' || f.stage === 'after') return f.run;
     return f.run && (f.stage === 'then' ? f.cond : !f.cond);
   }
@@ -684,7 +699,7 @@
     let f = state.ctl[i];
     if (f && f.stage === 'after') {
       if (/^else\b/.test(s)) return f.indent;
-      while (i >= 0 && state.ctl[i].k === 'if') i--; // sem else, os ifs terminaram
+      while (i >= 0 && state.ctl[i].k !== 'block') i--; // sem else, os ifs terminaram
       f = state.ctl[i];
     }
     if (!f) return 0;
@@ -693,64 +708,181 @@
 
   // ---------------------------------------------------------------- execução
 
+  /** Quantas voltas um while pode dar, cada vez que o programa chega nele. */
+  const MAX_LAPS = 20;
+  /** Proteção para laços aninhados: quantos passos uma linha digitada pode executar ao todo. */
+  const MAX_VISITS = 5000;
+
   class Exec {
     constructor(state, input = '') {
       this.s = state;
       this.printed = '';
-      // Entrada digitada para esta linha: entra no fim do buffer, e o eco
-      // aparece no terminal quando o scanf chega nela.
-      this.input = input;
-      this.freshAt = input ? state.in.length : Infinity;
-      if (input) state.in += input;
+      // Entrada digitada para esta linha, uma linha do terminal por vez: cada uma só vai para
+      // o buffer, e aparece no terminal, quando o scanf precisa dela. O que não for lido é descartado.
+      this.queue = input.match(/[^\n]*\n|[^\n]+$/g) || [];
+      this.fed = []; // o que já saiu da fila
+      this.owner = state.lines; // a linha digitada; as visitas podem ser a linhas anteriores
+      this.trace = [];
+      this.line = null; // a linha em visita
+      this.back = null; // o while cujo corpo acabou de terminar
+      // as anotações da visita atual: veja visit()
       this.changed = new Set();
       this.created = new Set();
-      this.indent = 0;
-      this.conds = []; // resultado de cada condição de if avaliada
-      this.ran = 0; // quantos passos foram executados e quantos foram pulados
-      this.skipped = 0;
-      this.ended = []; // variáveis que deixaram de existir
-      this.consts = []; // onde estão, na linha, as constantes atribuídas a variáveis
     }
 
     // ------------------------------------------------------------ if, else e blocos
 
     top() { return this.s.ctl[this.s.ctl.length - 1]; }
 
-    /** Uma instrução inteira terminou: avança os ifs que esperavam por ela. */
+    /**
+     * Executa os passos de uma linha. Eles entram no fim de state.code, e pc anda por ele:
+     * quando o corpo de um while termina, pc volta para o começo do corpo, que pode ter sido
+     * digitado em linhas anteriores.
+     */
+    run(stmts, line, indent) {
+      const { code } = this.s;
+      let pc = code.length;
+      for (const st of stmts) code.push({ st, line, indent });
+      while (pc < code.length) {
+        const at = code[pc];
+        if (at.st.k !== 'else') this.closeIfs();
+        if (!this.back) {
+          this.visit(at.line);
+          this.step(at.st, at.indent, pc);
+          pc++;
+        }
+        pc = this.loop(pc);
+      }
+      if (!this.trace.some((v) => v.line === line) && this.line !== line) this.visit(line); // só um comentário
+      this.endVisit(true);
+    }
+
+    /** Se o corpo de um while terminou, testa a condição de novo. Devolve o próximo pc. */
+    loop(pc) {
+      while (this.back) {
+        const f = this.back;
+        const { st, line } = this.s.code[f.pc];
+        this.visit(line, f);
+        this.back = null;
+        this.ran++;
+        const cond = this.eval(st.c).v !== 0;
+        this.conds.push(cond);
+        if (cond) {
+          if (f.lap >= MAX_LAPS) {
+            throw new CError(`o laço passou do limite de ${MAX_LAPS} voltas. ${this.s.code[f.pc + 1].st.k === 'empty'
+              ? 'O ; logo depois da condição do while é o corpo dele: um laço que não faz nada'
+              : 'Se ele deveria parar antes, confira se algo dentro dele faz a condição ficar falsa'}`, st.pos);
+          }
+          this.lap = f.lap + 1;
+          this.s.ctl.push({ ...f, lap: this.lap });
+          return f.pc + 1;
+        }
+        this.laps = f.lap;
+        // o programa já saiu do laço: está no fim dele ou, se ele só tem uma linha, na próxima
+        const end = this.s.code[pc - 1].line;
+        this.at = end === line ? line + 1 : end;
+        this.complete();
+      }
+      return pc;
+    }
+
+    /**
+     * Começa a visita a uma linha: um passo da linha do tempo. Continuar na mesma linha não
+     * começa outra, a não ser que um laço (f) esteja voltando para ela.
+     */
+    visit(line, f = null) {
+      if (this.line === line && !f) return;
+      if (this.line !== null) this.endVisit();
+      if (this.trace.length >= MAX_VISITS) {
+        this.line = null;
+        throw new CError(`os laços passaram de ${MAX_VISITS} passos no total: use menos voltas`);
+      }
+      this.line = line;
+      this.changed = new Set();
+      this.created = new Set();
+      this.conds = []; // resultado de cada condição de if ou while avaliada
+      this.lap = 0; // a volta do while que começa aqui
+      this.at = null; // onde o programa está, se não for na linha visitada
+      this.laps = 0; // quantas voltas deu o while que termina aqui
+      this.ran = 0; // quantos passos foram executados e quantos foram pulados
+      this.skipped = 0;
+      this.hasElse = false;
+      this.ended = []; // variáveis que deixaram de existir
+      this.consts = []; // onde estão, na linha, as constantes atribuídas a variáveis
+      this.typedAt = this.fed.length; // a entrada lida nesta visita começa aqui
+      this.termFrom = this.s.term.length;
+    }
+
+    /** Guarda a visita atual em trace, com a memória como ela ficou. */
+    endVisit(isLast = false) {
+      let { s: state } = this;
+      if (!isLast) {
+        state = cloneState(state);
+        state.code = [];
+      }
+      this.trace.push({
+        line: this.line,
+        at: this.at === null ? this.line : this.at,
+        owner: this.owner,
+        state,
+        created: [...this.created],
+        changed: [...this.changed],
+        conds: this.conds,
+        lap: this.lap,
+        laps: this.laps,
+        skipped: this.skipped > 0 && !this.ran,
+        elseRan: this.hasElse && this.ran > 0,
+        ended: this.ended,
+        consts: this.consts,
+        typed: this.fed.slice(this.typedAt),
+        typedAt: this.typedAt,
+        termFrom: this.termFrom,
+      });
+    }
+
+    /** Uma instrução inteira terminou: avança os ifs e os whiles que esperavam por ela. */
     complete() {
       const { ctl } = this.s;
-      while (ctl.length && this.top().k === 'if') {
+      while (ctl.length && this.top().k !== 'block') {
         if (this.top().stage === 'then') {
           this.top().stage = 'after';
           return;
         }
-        ctl.pop();
+        const f = ctl.pop();
+        if (f.k === 'while' && f.run && f.cond) {
+          this.back = f; // o método loop testa a condição de novo
+          return;
+        }
       }
     }
 
-    /** Executa um passo da linha, ou só confere os nomes se ele estiver num trecho pulado. */
-    step(st) {
+    /** Não veio um else: os ifs que podiam ter um terminaram. */
+    closeIfs() {
+      while (!this.back && this.top() && this.top().stage === 'after') {
+        this.s.ctl.pop();
+        this.complete();
+      }
+    }
+
+    /** Executa um passo, ou só confere os nomes se ele estiver num trecho pulado. */
+    step(st, indent, pc) {
+      this.at = null;
       const { ctl } = this.s;
-      const { indent } = this;
+      const f = this.top();
+      const owner = f && (f.k === 'while' ? 'while' : f.stage === 'then' ? 'if' : 'else');
       if (st.k === 'else') {
-        const f = this.top();
         if (!f || f.stage !== 'after') {
           throw new CError('este else não tem um if logo antes dele (confira se há um ; depois da condição ou se faltaram chaves)', st.pos);
         }
         f.stage = 'else';
+        this.hasElse = true;
         this.count(isRunning(this.s));
         return;
       }
-      // não veio um else: os ifs que podiam ter um terminaram
-      while (this.top() && this.top().stage === 'after') {
-        ctl.pop();
-        this.complete();
-      }
-      const f = this.top();
       const run = isRunning(this.s);
       if (st.k === 'close') {
         if (!f) throw new CError("este } não fecha nenhum bloco: o } do main já está na última linha", st.pos);
-        if (f.k === 'if') throw new CError(`faltou a instrução do ${f.stage === 'then' ? 'if' : 'else'} antes do }`, st.pos);
+        if (f.k !== 'block') throw new CError(`faltou a instrução do ${owner} antes do }`, st.pos);
         ctl.pop();
         for (const v of this.s.vars.splice(f.from)) {
           this.s.dead.push({ name: v.name, addr: v.addr, end: v.addr + sizeOf(v.type) * v.values.length });
@@ -764,20 +896,25 @@
         return;
       }
       this.count(run);
-      if (st.k === 'if') {
+      if (st.k === 'if' || st.k === 'while') {
         this.checkNames(st.c);
-        this.checkBool(st.c);
+        this.checkBool(st.c, st.k);
         const cond = run && this.eval(st.c).v !== 0;
         if (run) this.conds.push(cond);
-        ctl.push({ k: 'if', run, cond, stage: 'then', indent });
+        if (st.k === 'if') {
+          ctl.push({ k: 'if', run, cond, stage: 'then', indent });
+        } else {
+          if (cond) this.lap = 1;
+          ctl.push({ k: 'while', run, cond, pc, lap: 1, indent });
+        }
         return;
       }
-      if (st.k === 'decl' && f && f.k === 'if') {
-        throw new CError(`uma declaração não pode ser a instrução do ${f.stage === 'then' ? 'if' : 'else'}: coloque-a entre { }`, st.decls[0].pos);
+      if (st.k === 'decl' && f && f.k !== 'block') {
+        throw new CError(`uma declaração não pode ser a instrução do ${owner}: coloque-a entre { }`, st.decls[0].pos);
       }
       if (!run) this.checkNames(st);
       else if (st.k === 'return' && ctl.length) {
-        throw new CError('o return dentro de um bloco ou de um if ainda não é suportado: ele terminaria o programa aqui', st.pos);
+        throw new CError('o return dentro de um bloco, if ou while ainda não é suportado: ele terminaria o programa aqui', st.pos);
       } else {
         this.noteConsts(st);
         this.exec(st);
@@ -786,21 +923,21 @@
     }
 
     /**
-     * A condição do if precisa ser um booleano: um valor bool, uma comparação, ou uma
+     * A condição do if e do while precisa ser um booleano: um valor bool, uma comparação, ou uma
      * combinação deles com &&, || e !. O C aceitaria qualquer número, e até if (x = 5).
      * Confere sem executar, para valer também nas partes que não seriam avaliadas.
      */
-    checkBool(n) {
+    checkBool(n, word) {
       if (n.k === 'assign') {
         throw new CError(n.op === '='
           ? 'o = guarda um valor, não compara: para comparar, use =='
-          : `a condição do if precisa ser um booleano, e ${n.op} muda a variável`, n.pos);
+          : `a condição do ${word} precisa ser um booleano, e ${n.op} muda a variável`, n.pos);
       }
       if (n.k === 'bin') {
         if (COMPARE_OPS.has(n.op)) return;
         if (n.op === '&&' || n.op === '||') {
-          this.checkBool(n.l);
-          this.checkBool(n.r);
+          this.checkBool(n.l, word);
+          this.checkBool(n.r, word);
           return;
         }
         if (n.op === '&' || n.op === '|') {
@@ -808,14 +945,14 @@
         }
       }
       if (n.k === 'unary' && n.op === '!') {
-        this.checkBool(n.e);
+        this.checkBool(n.e, word);
         return;
       }
       const t = this.typeOf(n);
       if (n.isBool || (t && t.base === 'bool' && !t.ptr)) return;
       const example = n.k === 'var' ? `${n.name} != ${t && t.ptr ? 'NULL' : 0}` : 'x > 0';
       const what = n.k === 'var' && t ? `, e ${n.name} é ${typeName(t)}` : '';
-      throw new CError(`a condição do if precisa ser um booleano${what}: use uma variável bool ou uma comparação, como ${example}`, n.pos);
+      throw new CError(`a condição do ${word} precisa ser um booleano${what}: use uma variável bool ou uma comparação, como ${example}`, n.pos);
     }
 
     /** O tipo de uma expressão que designa memória (ou de um cast), sem executar; null nas outras. */
@@ -1416,11 +1553,13 @@
       return { v: d.r.v, t: d.r.t };
     }
 
-    echo() {
-      if (this.input && this.freshAt !== -1) {
-        this.s.term.push({ k: 'in', s: this.input });
-        this.freshAt = -1;
-      }
+    /** A próxima linha digitada pelo usuário, já mostrada no terminal. */
+    nextTyped() {
+      if (!this.queue.length) throw new NeedInput();
+      const text = this.queue.shift();
+      this.fed.push(text);
+      this.s.term.push({ k: 'in', s: text });
+      return text;
     }
 
     /** Avalia um argumento do scanf, que precisa ser um endereço. */
@@ -1464,11 +1603,10 @@
         throw new CError(`argumentos a mais no scanf: o formato usa ${need}, mas foram passados ${args.length}`, rest[need].pos);
       }
 
-      const inp = this.s.in;
+      let inp = this.s.in;
       let i = 0;
       const peekc = () => {
-        if (i >= this.freshAt) this.echo();
-        if (i >= inp.length) throw new NeedInput();
+        if (i >= inp.length) inp += this.nextTyped();
         return inp[i];
       };
       const skipWs = () => { while (/\s/.test(peekc())) i++; };
@@ -1544,7 +1682,6 @@
         count++;
       }
       this.s.in = inp.slice(i);
-      this.freshAt = this.freshAt === -1 ? -1 : Math.max(0, this.freshAt - i);
       return { v: count, t: INT_T };
     }
 
@@ -1793,40 +1930,59 @@
    *            conds: [resultado de cada if avaliado], skipped: a linha foi pulada inteira?,
    *            elseRan: a linha tem um else e algo dela foi executado?, ended: [variáveis que sumiram], indent,
    *            consts: [{ from, to }], onde estão na linha as constantes atribuídas }
+   *            trace: as visitas a cada linha, na ordem: uma, ou mais se um while deu voltas.
+   *              { line, at, owner, state, created, changed, conds, lap, laps, ..., typed, typedAt, termFrom }
+   *              line: a linha visitada; owner: a linha digitada que causou a visita
+   *              at: a linha a destacar: a visitada ou, quando um while termina, o fim dele
+   *              lap: a volta que começa aqui; laps: quantas voltas deu o laço que termina aqui
+   *              typed: as linhas de entrada lidas na visita, a partir da typedAt-ésima de input
+   *            input: o que foi lido da entrada dada
    * Falta entrada: { ok: false, needInput: true, state: estado parcial, só para mostrar o terminal }
-   * Erro:    { ok: false, error: mensagem, col }
+   * Erro:    { ok: false, error: mensagem, col, line, lap? }, em que line pode ser uma linha anterior, repetida por um laço
    */
   function runLine(state, line, input = '') {
     const trimmed = line.trim();
     if (!trimmed) return { ok: true, state, created: [], changed: [], printed: '', ignored: true };
     if (trimmed.startsWith('#')) return include(state, line);
     if (IGNORED.some((r) => r.test(trimmed)) || (trimmed === '}' && !state.ctl.length)) {
-      return { ok: true, state, created: [], changed: [], printed: '', ignored: true };
+      const next = cloneState(state);
+      next.lines++;
+      const visit = { line: state.lines, at: state.lines, owner: state.lines, state: next, created: [], changed: [], typed: [] };
+      return { ok: true, state: next, created: [], changed: [], printed: '', ignored: true, trace: [visit], input: '' };
     }
     const next = cloneState(state);
+    next.lines++;
+    if (!next.ctl.some((f) => f.k === 'while')) next.code = []; // sem laço aberto, nada volta atrás
+    const ex = new Exec(next, input);
+    ex.owner = state.lines;
     try {
       const stmts = new Parser(line, state.libs).parseProgram();
-      const ex = new Exec(next, input);
-      ex.indent = indentOf(state, line);
-      stmts.forEach((s) => ex.step(s));
-      ex.echo();
+      const indent = indentOf(state, line);
+      ex.run(stmts, state.lines, indent);
+      const { trace } = ex;
+      const own = trace.find((v) => v.line === state.lines);
+      const all = (key) => [...new Set(trace.flatMap((v) => v[key]))];
       return {
+        ...own,
         ok: true,
         state: next,
-        created: [...ex.created],
-        changed: [...ex.changed],
+        created: all('created'),
+        changed: all('changed'),
         printed: ex.printed,
-        ignored: stmts.length > 0 && stmts.every((s) => s.k === 'return') && !ex.skipped,
-        conds: ex.conds,
-        skipped: ex.skipped > 0 && !ex.ran,
-        elseRan: stmts.some((s) => s.k === 'else') && ex.ran > 0,
-        ended: ex.ended,
-        consts: ex.consts,
-        indent: ex.indent,
+        ignored: stmts.length > 0 && stmts.every((s) => s.k === 'return') && !own.skipped,
+        indent,
+        trace,
+        input: ex.fed.join(''),
       };
     } catch (e) {
-      if (e instanceof CError) return { ok: false, error: e.message, col: e.col };
-      if (e instanceof NeedInput) return { ok: false, needInput: true, state: next };
+      const where = { line: ex.line === null ? state.lines : ex.line };
+      const loop = next.ctl.findLast((f) => f.k === 'while') || ex.back;
+      if (where.line !== state.lines && loop) where.lap = loop.lap;
+      if (e instanceof CError) return { ok: false, error: e.message, col: e.col, ...where };
+      if (e instanceof NeedInput) {
+        ex.endVisit(true);
+        return { ok: false, needInput: true, state: next, trace: ex.trace, ...where };
+      }
       throw e;
     }
   }
@@ -1847,6 +2003,7 @@
     }
     const next = cloneState(state);
     next.libs.push(lib);
+    next.lines++;
     return { ok: true, state: next, created: [], changed: [], printed: '', included: lib };
   }
 

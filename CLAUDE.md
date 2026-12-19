@@ -17,12 +17,18 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
 
 - `js/interpreter.js`: interpretador do subconjunto de C, sem nenhuma dependência do DOM. Exporta `window.CMem`.
   - `runLine(state, line, input)` nunca altera o estado recebido: devolve um estado novo ou um erro.
-  - O estado é `{ vars, nextAddr, out, in, term, libs, rng, ctl, dead }`: `out` é o que foi impresso, `in` é o
+  - O estado é `{ vars, nextAddr, out, in, term, libs, rng, ctl, dead, lines, code }`: `out` é o que foi impresso, `in` é o
     buffer do stdin ainda não lido, `term` são os pedaços do terminal (`{ k: 'out' | 'in', s }`) em
     ordem, `libs` são as bibliotecas incluídas além da stdio.h, e `rng` é o estado do `rand()`.
-  - `ctl` é a pilha de blocos e ifs abertos, que passa de uma linha para outra. O parser devolve uma
+  - `ctl` é a pilha de blocos, ifs e whiles abertos, que passa de uma linha para outra. O parser devolve uma
     lista plana de passos (`if`, `else`, `open`, `close`, instrução), e o `Exec.step` os junta com a
     pilha. `indentOf(state, line)` dá o recuo da linha.
+  - `code` guarda os passos digitados enquanto há um `while` aberto. `Exec.run` anda por eles com um
+    `pc`, e `Exec.loop` volta ao começo do corpo quando ele termina. `lines` conta as linhas
+    executadas, e é o índice da próxima no `history`.
+  - O resultado traz `trace`: uma visita por linha executada, com a memória de cada uma. Uma linha comum
+    tem uma visita; a que fecha um `while` tem as de todas as voltas. `line` é a linha visitada, e
+    `owner`, a que foi digitada.
   - `dead` são as variáveis de blocos terminados. Os endereços delas não são reaproveitados, para
     que um ponteiro que sobrou sempre dê erro explicado.
   - `v.id` identifica a variável na tela e em `created`/`changed`: é o nome, ou `x#2` se ela esconde
@@ -36,7 +42,8 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
 - `js/app.js`: a interface. Guarda `history` (linhas) e `states` (memória depois de cada linha).
   As linhas de `#include` ficam no histórico como as outras (`h.include`), mas aparecem no cabeçalho.
   Desfazer só tira o último estado.
-  `step` é a posição na linha do tempo (`null` = acompanha o fim, sem navegar). `viewed()` é o estado mostrado, e
+  `steps()` junta as visitas (`trace`) de todas as linhas: são os passos da linha do tempo.
+  `step` é a posição nela (`null` = acompanha o fim, sem navegar). `viewed()` é o estado mostrado, e
   `current()` é sempre o do fim, onde as linhas novas rodam.
 - `tests/index.html`: testes do interpretador, abertos no navegador. Em `run([...])`, uma linha
   pode ser `[código, entrada]` para dar entrada ao `scanf`.
@@ -54,13 +61,22 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   índice fora do array, `%s` maior que o array (estouro de buffer)...
 - Linhas puladas por um `if` ficam no histórico, apagadas e com a nota "não executada", e contam como
   passo na navegação. Nelas, a sintaxe e os nomes das variáveis são conferidos, mas nada roda.
-- A condição do `if` é estrita: só aceita um valor `bool` ou uma comparação, combinados com `&&`, `||`
+- A condição do `if` e do `while` é estrita: só aceita um valor `bool` ou uma comparação, combinados com `&&`, `||`
   e `!`. `if (x = 5)`, `if (x)` com inteiro e `if (1)` dão erro, mesmo valendo em C. `and`, `or` e
   `not` também. `Exec.checkBool` confere pelo tipo, sem executar, inclusive nas linhas puladas.
 - Comparações encadeadas (`1 < x < 10`) e o operador ternário (`? :`) são proibidos em qualquer
   expressão, dentro ou fora do `if`, mesmo valendo em C. Entre parênteses, uma comparação pode ser
   comparada: `(a > 0) == (b > 0)`.
-- `return` executado dentro de um bloco ou `if` dá erro: ainda não há como terminar o programa.
+- No `while`, as linhas do corpo rodam ao serem digitadas (a primeira volta), e as outras voltas rodam
+  quando o corpo termina. Cada linha de cada volta é um passo do ◀ ▶. Um laço pode dar até 20
+  voltas (`MAX_LAPS`), contadas de novo cada vez que o programa chega nele. `MAX_VISITS` (5000 passos por
+  linha digitada) só protege a página de laços aninhados demais. Um erro numa volta diz a linha e a volta, e a
+  linha que fecha o laço não é aceita. `for`, `do`, `break` e `continue` ainda não existem.
+- Quando um `while` termina, a linha destacada (`at`, na visita) é a do `}` dele, ou a última do corpo sem
+  chaves. Se o laço todo está numa linha, é a próxima: a caixa de digitação, se ela ainda não existe.
+- A entrada do `scanf` vai para o buffer uma linha por vez, só quando ele precisa dela. Num laço, trocar
+  a entrada de uma volta mantém as das outras.
+- `return` executado dentro de um bloco, `if` ou `while` dá erro: ainda não há como terminar o programa.
 - `bool` é estrito: só aceita `true`, `false`, 0 ou 1. Converter outro valor exige cast explícito.
 - O buffer do stdin funciona como no C (sobra o `'\n'` depois de um `%d`, por exemplo), e a
   interface mostra o que sobrou nele.

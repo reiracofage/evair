@@ -32,6 +32,10 @@ Abra `index.html` no navegador. Não há dependências nem etapa de build.
   - o operador ternário (`? :`) não é permitido: use `if` e `else`
   - ao lado de cada `if` aparece se a condição deu **verdadeiro** ou **falso**; as linhas puladas ficam apagadas, com a nota "não executada"
   - variáveis declaradas dentro de `{ }` somem da memória no `}`, e podem repetir o nome de uma variável de fora. Usar um ponteiro que apontava para uma delas dá erro explicado
+- `while`, com ou sem chaves, e aninhado. As linhas do corpo rodam enquanto você as digita: é a primeira volta. Ao fechar o bloco com `}`, as outras voltas rodam de uma vez
+  - **◀ / ▶** passam por cada linha de cada volta, e a nota ao lado do `while` diz a volta em que se está ou quantas ele deu. Quando o laço termina, o destaque vai para o `}` dele ou, se ele tem uma linha só, para a próxima linha
+  - um `scanf` dentro do laço pede entrada em cada volta, mostrando a memória daquele momento
+  - a condição segue as mesmas regras do `if`. Cada laço pode dar até 20 voltas: passar disso dá erro explicado. Num laço dentro de outro, a conta recomeça cada vez que o programa chega nele
 - estouro de inteiros (`char c = 200;` vira -56)
 - saída com `printf`, `puts` e `putchar`, no painel "Entrada/Saída" abaixo da memória, que só aparece depois que algo é impresso ou lido. A saída aparece na cor do texto, e um cursor mostra onde entra o próximo texto
   - `printf` aceita `%d %i %u %o %x %X %c %s %f %e %g %p %%`, com largura, precisão, flags (`-+ 0#`), `*` e os modificadores `hh h l ll z`
@@ -44,7 +48,7 @@ Abra `index.html` no navegador. Não há dependências nem etapa de build.
 - erros explicados: variável não declarada, leitura de lixo, índice fora do array, ponteiro NULL...
 
 O código já começa dentro do `main`: `#include <stdio.h>`, `int main() {` e o `}` final são linhas fixas.
-Linhas como `return 0;` são aceitas, mas não mudam a memória. Dentro de um bloco ou de um `if`, o `return` ainda não é suportado.
+Linhas como `return 0;` são aceitas, mas não mudam a memória. Dentro de um bloco, `if` ou `while`, o `return` ainda não é suportado.
 
 ## Bibliotecas
 
