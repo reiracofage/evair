@@ -714,17 +714,18 @@
   const MAX_VISITS = 5000;
 
   class Exec {
-    constructor(state, input = '') {
+    constructor(state, input = '', owner = state.lines) {
       this.s = state;
       this.printed = '';
       // Entrada digitada para esta linha, uma linha do terminal por vez: cada uma só vai para
       // o buffer, e aparece no terminal, quando o scanf precisa dela. O que não for lido é descartado.
       this.queue = input.match(/[^\n]*\n|[^\n]+$/g) || [];
       this.fed = []; // o que já saiu da fila
-      this.owner = state.lines; // a linha digitada; as visitas podem ser a linhas anteriores
+      this.owner = owner; // a linha digitada; as visitas podem ser a linhas anteriores
       this.trace = [];
       this.line = null; // a linha em visita
       this.back = null; // o while cujo corpo acabou de terminar
+      this.testing = null; // a volta que a condição em teste começaria, para as mensagens de erro
       // as anotações da visita atual: veja visit()
       this.changed = new Set();
       this.created = new Set();
@@ -765,10 +766,13 @@
         this.visit(line, f);
         this.back = null;
         this.ran++;
+        this.testing = f.lap + 1;
         const cond = this.eval(st.c).v !== 0;
+        this.testing = null;
         this.conds.push(cond);
         if (cond) {
           if (f.lap >= MAX_LAPS) {
+            this.testing = 0; // a mensagem já diz quantas voltas foram
             throw new CError(`o laço passou do limite de ${MAX_LAPS} voltas. ${this.s.code[f.pc + 1].st.k === 'empty'
               ? 'O ; logo depois da condição do while é o corpo dele: um laço que não faz nada'
               : 'Se ele deveria parar antes, confira se algo dentro dele faz a condição ficar falsa'}`, st.pos);
@@ -816,10 +820,7 @@
     /** Guarda a visita atual em trace, com a memória como ela ficou. */
     endVisit(isLast = false) {
       let { s: state } = this;
-      if (!isLast) {
-        state = cloneState(state);
-        state.code = [];
-      }
+      if (!isLast) state = cloneState({ ...state, code: [] }); // a visita não precisa do código
       this.trace.push({
         line: this.line,
         at: this.at === null ? this.line : this.at,
@@ -1953,8 +1954,7 @@
     const next = cloneState(state);
     next.lines++;
     if (!next.ctl.some((f) => f.k === 'while')) next.code = []; // sem laço aberto, nada volta atrás
-    const ex = new Exec(next, input);
-    ex.owner = state.lines;
+    const ex = new Exec(next, input, state.lines);
     try {
       const stmts = new Parser(line, state.libs).parseProgram();
       const indent = indentOf(state, line);
@@ -1976,8 +1976,10 @@
       };
     } catch (e) {
       const where = { line: ex.line === null ? state.lines : ex.line };
-      const loop = next.ctl.findLast((f) => f.k === 'while') || ex.back;
-      if (where.line !== state.lines && loop) where.lap = loop.lap;
+      // na condição, o laço em teste já saiu da pilha: a volta é a dele, e não a do laço de fora
+      const loop = next.ctl.findLast((f) => f.k === 'while');
+      const lap = ex.testing === null ? loop && loop.lap : ex.testing;
+      if (where.line !== state.lines && lap) where.lap = lap;
       if (e instanceof CError) return { ok: false, error: e.message, col: e.col, ...where };
       if (e instanceof NeedInput) {
         ex.endVisit(true);

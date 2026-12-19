@@ -232,6 +232,19 @@
         eq([r.ok, r.line, r.lap, r.col].join(), 'false,2,3,7');
         if (!r.error.includes('divisão por zero')) throw new Error(r.error);
       },
+      'erro na condição do while diz a volta do próprio laço'() {
+        const inner = ['int j = 2;', 'while (10 / j > 0) {', 'j--;'];
+        const one = C.runLine(run(inner).state, '}');
+        eq([one.ok, one.line, one.lap].join(), 'false,1,3');
+        const two = C.runLine(run(['int i = 0;', 'while (i < 2) {', ...inner]).state, '}');
+        eq([two.ok, two.line, two.lap].join(), 'false,3,3');
+        // a condição de dentro falha na primeira vez que é testada, na volta 2 do laço de fora
+        const first = C.runLine(run(['int i = 1;', 'while (i >= 0) {', 'while (1 / i > 5) {', 'i = 9;', '}', 'i--;']).state, '}');
+        eq([first.ok, first.line, first.lap].join(), 'false,2,2');
+        // no limite de voltas, nada de mostrar a volta do laço de fora
+        const limit = C.runLine(run(['int i = 1;', 'while (i > 0) {', 'while (i > 0) {', 'i = 1;']).state, '}');
+        eq([limit.ok, limit.line, limit.lap].join(), 'false,2,');
+      },
       'erro: laço infinito'() {
         fails(['int x = 0;', 'while (x < 3) {', 'x = 0;'], '}', 'limite de 20 voltas');
         fails(['int x = 0;'], 'while (x < 3);', 'não faz nada');

@@ -341,18 +341,15 @@
   // ------------------------------------------------------------ trocar uma constante do passado
 
   /** As constantes atribuídas pela linha em exibição, ao navegar: int a = 10; ou a = 10; */
-  const constsOf = (h) => {
-    const v = viewedStep();
-    return (v && h === history[v.line] && v.consts) || [];
-  };
+  const constsOf = (h, v = viewedStep()) => (v && h === history[v.line] && v.consts) || [];
 
   /** A linha em exibição, com um campo no lugar de cada constante. */
-  function editableCode(h) {
+  function editableCode(h, shown) {
     const code = el('code');
     const add = (text) => code.insertAdjacentHTML('beforeend', highlight(text));
     let at = h.src.length - h.src.trimStart().length;
     add(indentFor(h));
-    for (const { from, to } of constsOf(h)) {
+    for (const { from, to } of constsOf(h, shown)) {
       add(h.src.slice(at, from));
       code.append(constField(h, h.src.slice(from, to)));
       at = to;
@@ -562,7 +559,8 @@
       els.lines.append(li);
     });
     const all = steps();
-    const done = stepCount();
+    const done = step === null ? all.length : step;
+    const shown = step ? all[step - 1] : null; // passado adiante para não remontar os passos a cada linha
     let now = done ? all[done - 1].at : -1; // a linha destacada
     while (history[now] && history[now].include) now++;
     // se é a próxima linha, ainda não digitada, o destaque vai para a caixa de digitação
@@ -584,7 +582,7 @@
       }
       if (isFuture && i !== now) li.classList.add('is-future');
       li.append(el('span', 'lineno', String(lineNumber(i))));
-      li.append(editableCode(h));
+      li.append(editableCode(h, shown));
       if (h.ignored) {
         li.title = 'Esta linha não muda a memória';
         li.append(el('span', 'note', 'sem efeito na memória'));
@@ -595,7 +593,7 @@
         li.title = 'Esta linha foi pulada: a condição não permitiu chegar nela';
       }
       if (note) li.append(el('span', 'note', note));
-      else if (constsOf(h).length) li.append(el('span', 'note', 'Enter muda o valor'));
+      else if (constsOf(h, shown).length) li.append(el('span', 'note', 'Enter muda o valor'));
       els.lines.append(li);
     });
     if (step === null && !(waiting && currentLine)) {
