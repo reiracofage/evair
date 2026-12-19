@@ -2,13 +2,15 @@
 
 Página web para visualizar a memória de um programa em C enquanto ele é digitado.
 
+**Use agora: https://reiracofage.github.io/evair/**
+
 À esquerda você escreve C, uma linha por vez. À direita aparecem as caixas da memória:
 o nome da variável, o valor, o tipo, o endereço e o tamanho. Ponteiros ganham uma seta
 até a variável para onde apontam.
 
 ## Como usar
 
-Abra `index.html` no navegador. Não há dependências nem etapa de build.
+Abra https://reiracofage.github.io/evair/ ou, com uma cópia do projeto, o `index.html` no navegador. Não há dependências nem etapa de build.
 
 - **Enter** executa a linha
 - **↑ / ↓** navegam pelas linhas já digitadas
