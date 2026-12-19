@@ -178,7 +178,13 @@
       return ESC[c];
     }
 
+    const closeLast = () => { // onde termina o último token
+      const t = toks[toks.length - 1];
+      if (t && t.end === undefined) t.end = i;
+    };
+
     while (i < src.length) {
+      closeLast();
       const c = src[i];
       const start = i;
       if (/\s/.test(c)) { i++; continue; }
@@ -244,6 +250,7 @@
       toks.push({ k: 'op', v: p, pos: start });
       i += p.length;
     }
+    closeLast();
     toks.push({ k: 'eof', v: '', pos: src.length });
     return toks;
   }
@@ -400,7 +407,7 @@
           if (this.is('[')) throw new CError('arrays de várias dimensões ainda não são suportados', this.peek().pos);
         }
         let init = null;
-        if (this.accept('=')) init = this.is('{') ? this.parseInitList() : this.parseAssign();
+        if (this.accept('=')) init = this.is('{') ? this.parseInitList() : this.parseValue();
         decls.push({ name: nameTok.v, type: { ...base, ptr }, isArray, arrayLen, init, pos: nameTok.pos });
       } while (this.accept(','));
       this.expect(';', "faltou o ';' no fim da declaração");
@@ -412,11 +419,29 @@
       const items = [];
       while (!this.is('}')) {
         if (this.is('{')) throw new CError('chaves dentro de chaves ainda não são suportadas', this.peek().pos);
-        items.push(this.parseAssign());
+        items.push(this.parseValue());
         if (!this.accept(',')) break;
       }
       this.expect('}', "faltou fechar a lista com '}'");
       return { k: 'list', items, pos: open.pos };
+    }
+
+    /**
+     * O valor de uma atribuição. Se for só uma constante, marca onde ela está no texto, em
+     * lit: { from, to, name? }, para a interface poder trocá-la.
+     */
+    parseValue() {
+      const first = this.i;
+      const e = this.parseAssign();
+      const toks = this.t.slice(first, this.i);
+      const signed = toks.length === 2 && toks[0].k === 'op' && '+-'.includes(toks[0].v) && toks[1].k === 'num';
+      const [t] = toks;
+      const named = t.k === 'id' && t.v in CONSTS;
+      if (signed || (toks.length === 1 && (['num', 'char', 'str'].includes(t.k) || e.isBool || named))) {
+        e.lit = { from: t.pos, to: toks[toks.length - 1].end };
+        if (named) e.lit.name = t.v;
+      }
+      return e;
     }
 
     parseExpr() {
@@ -431,7 +456,7 @@
       if (this.is('?')) throw new CError('o operador ternário (? :) não é permitido: use if e else', t.pos);
       if (t.k === 'op' && ASSIGN_OPS.has(t.v)) {
         this.next();
-        return { k: 'assign', op: t.v, lhs, rhs: this.parseAssign(), pos: t.pos };
+        return { k: 'assign', op: t.v, lhs, rhs: this.parseValue(), pos: t.pos };
       }
       return lhs;
     }
@@ -630,6 +655,20 @@
    * indent é o recuo da linha que abriu cada um, só para a interface.
    */
 
+  const isVarName = (state, name) => state.vars.some((v) => v.name === name);
+
+  /** O texto é só uma constante, que pode entrar no lugar de outra numa atribuição? */
+  function isConstant(state, text) {
+    try {
+      const p = new Parser(text, state.libs);
+      const { lit } = p.parseValue();
+      return !!lit && lit.from === 0 && lit.to === text.length && !isVarName(state, lit.name);
+    } catch (e) {
+      if (e instanceof CError) return false;
+      throw e;
+    }
+  }
+
   /** O próximo passo seria executado? */
   function isRunning(state) {
     const f = state.ctl[state.ctl.length - 1];
@@ -670,6 +709,7 @@
       this.ran = 0; // quantos passos foram executados e quantos foram pulados
       this.skipped = 0;
       this.ended = []; // variáveis que deixaram de existir
+      this.consts = []; // onde estão, na linha, as constantes atribuídas a variáveis
     }
 
     // ------------------------------------------------------------ if, else e blocos
@@ -738,7 +778,10 @@
       if (!run) this.checkNames(st);
       else if (st.k === 'return' && ctl.length) {
         throw new CError('o return dentro de um bloco ou de um if ainda não é suportado: ele terminaria o programa aqui', st.pos);
-      } else this.exec(st);
+      } else {
+        this.noteConsts(st);
+        this.exec(st);
+      }
       this.complete();
     }
 
@@ -799,6 +842,16 @@
         return [this.typeOf(n.l), this.typeOf(n.r)].find((t) => t && t.ptr) || null;
       }
       return null;
+    }
+
+    /** Guarda a posição das constantes de int a = 10; e de a = 10;, mas não as de a = 2 + 2; nem a += 10; */
+    noteConsts(st) {
+      let values = [];
+      if (st.k === 'decl') values = st.decls.flatMap(({ init }) => (init && init.k === 'list' ? init.items : [init]));
+      else if (st.k === 'expr' && st.e.k === 'assign' && st.e.op === '=') values = [st.e.rhs];
+      for (const e of values) {
+        if (e && e.lit && !isVarName(this.s, e.lit.name)) this.consts.push({ from: e.lit.from, to: e.lit.to });
+      }
     }
 
     count(run) {
@@ -1738,7 +1791,8 @@
    * `input` é o texto digitado para esta linha (termina com '\n'), se o scanf pediu.
    * Sucesso: { ok: true, state, created: [nomes], changed: [nomes de célula], printed: texto, ignored?, included?,
    *            conds: [resultado de cada if avaliado], skipped: a linha foi pulada inteira?,
-   *            elseRan: a linha tem um else e algo dela foi executado?, ended: [variáveis que sumiram], indent }
+   *            elseRan: a linha tem um else e algo dela foi executado?, ended: [variáveis que sumiram], indent,
+   *            consts: [{ from, to }], onde estão na linha as constantes atribuídas }
    * Falta entrada: { ok: false, needInput: true, state: estado parcial, só para mostrar o terminal }
    * Erro:    { ok: false, error: mensagem, col }
    */
@@ -1767,6 +1821,7 @@
         skipped: ex.skipped > 0 && !ex.ran,
         elseRan: stmts.some((s) => s.k === 'else') && ex.ran > 0,
         ended: ex.ended,
+        consts: ex.consts,
         indent: ex.indent,
       };
     } catch (e) {
@@ -1857,7 +1912,7 @@
     return { text: String(v) };
   }
 
-  const api = { createState, runLine, indentOf, formatValue, cellAt, typeName, sizeOf, hex };
+  const api = { createState, runLine, indentOf, isConstant, formatValue, cellAt, typeName, sizeOf, hex };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CMem = api;
 })(typeof window !== 'undefined' ? window : globalThis);

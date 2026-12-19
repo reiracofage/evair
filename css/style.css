@@ -133,6 +133,21 @@ button {
 .lines li.is-current .lineno { color: var(--accent); }
 .lines li.is-future { opacity: 0.4; }
 
+/* constante que pode ser trocada, na linha em exibição */
+.lines .const {
+  max-width: 100%;
+  padding: 0 0.5ch;
+  border: 1px solid var(--changed);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--changed);
+  font: inherit;
+  line-height: 1.4;
+  outline: none;
+  box-sizing: content-box;
+}
+.lines .const:focus { box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.3); }
+
 .lines li.fixed { cursor: default; user-select: none; }
 .lines li.fixed code { opacity: 0.55; }
 

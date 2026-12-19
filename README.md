@@ -14,6 +14,7 @@ Abra `index.html` no navegador. Não há dependências nem etapa de build.
 - **↑ / ↓** navegam pelas linhas já digitadas
 - **◀ / ▶**, no topo do painel de código, voltam e avançam uma linha na execução, sem apagar nada. A linha destacada é a última executada na memória mostrada, e as seguintes ficam apagadas. Ao digitar uma linha nova, a página volta para o fim do programa e continua dali
 - **Ler outro valor**: ao navegar até uma linha com `scanf` (inclusive a última), o que você digitou vira um campo editável. Troque o valor e tecle Enter: a linha e todas as seguintes rodam de novo. Se o valor novo levar a um `scanf` que antes era pulado por um `if`, a página pede a entrada dele também. Se você só continuar navegando, valem os valores de antes
+- **Trocar uma constante**: ao navegar até uma linha como `int a = 10;` ou `a = 20;`, a constante vira um campo editável no próprio código. Troque e tecle Enter: o código muda, e a linha e todas as seguintes rodam de novo (Esc volta ao valor de antes). Só vale para constantes: em `int a = b;`, `int a = 2 + 2;` ou `a += 5;` não há campo
 - **Desfazer** (ou Ctrl+Z com a entrada vazia) apaga a última linha
 - **Arraste** as caixas da memória com o mouse para reorganizar o desenho; as setas dos ponteiros acompanham. **Reposicionar** volta ao arranjo automático
 

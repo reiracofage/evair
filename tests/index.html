@@ -248,6 +248,31 @@
         fails(['int x = 5;'], 'x = (x > 2 ? 1 : 0);', 'ternário');
         fails(['int x = 5;'], 'printf("%d", x ? 1 : 0);', 'ternário');
       },
+      'constantes que podem ser trocadas'() {
+        const pre = ['#include <stdbool.h>', '#include <math.h>', 'int a = 1, b = 2;', 'int v[3] = {1, 2, 3};', 'int *p = &a;'];
+        const { state } = run(pre);
+        const consts = (line) => {
+          const r = C.runLine(state, line);
+          if (!r.ok) throw new Error(`"${line}": ${r.error}`);
+          return r.consts.map((c) => line.slice(c.from, c.to)).join('|');
+        };
+        for (const [line, want] of [
+          ['int c = 10;', '10'], ['  a = 20 ; // oi', '20'], ['a = - 5;', '- 5'], ['double d = 2.5e3;', '2.5e3'],
+          ["char c = 'x';", "'x'"], ['char s[] = "a;b";', '"a;b"'], ['bool k = true;', 'true'], ['double d = M_PI;', 'M_PI'],
+          ['int c = 1, d = a, e = 0x1F;', '1|0x1F'], ['int w[3] = {7, a, 9};', '7|9'], ['v[1] = 8;', '8'], ['*p = 8;', '8'],
+          ['if (a == 1) b = 3; else b = 4;', '3'], ['if (a == 2) b = 3; else b = 4;', '4'],
+          ['int c = b;', ''], ['int c = 2+2;', ''], ['int c = b*3;', ''], ['int c = (int)2.5;', ''],
+          ['a += 5;', ''], ['a = b = 5;', ''], ['int w[3];', ''], ['a++;', ''], ['p = NULL;', ''],
+        ]) eq(consts(line), want);
+        eq(run([...pre, 'if (a == 2) {', 'b = 7;']).last.consts.length, 0);
+      },
+      'isConstant só aceita uma constante'() {
+        const { state } = run(['int x = 5;', 'int M_PI = 3;']);
+        for (const t of ['5', '-5', '2.5', "'a'", '"oi"', '0x1F']) eq(C.isConstant(state, t), true);
+        for (const t of ['', 'x', '2+2', 'x*3', '5;', '5 // a', '/* a */ 5', '(5)', '5, y = 2', 'true', 'M_PI', 'x = 5', '--5', "'a"]) {
+          eq(C.isConstant(state, t), false);
+        }
+      },
       'erro: and, or e not'() {
         const pre = ['int x = 5;'];
         fails(pre, 'if (x > 1 and x < 9)', 'escreva &&');

@@ -74,6 +74,10 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   seguinte precisar de entrada (um `scanf` que antes era pulado), o campo pede a entrada dela também.
   É tudo ou nada: se alguma linha falhar, nada
   muda e o erro diz qual foi. Navegar sem teclar Enter mantém os valores.
+  Ao navegar até uma linha executada que atribui uma constante (`int a = 10;`, `a = 20;`, elementos de
+  `{1, 2}` e textos), a constante vira um campo no próprio código, e trocá-la muda o código da linha e
+  usa o mesmo `rerun()`. Não vale para variáveis, expressões, `+=` nem `NULL`, e o valor novo também
+  precisa ser uma constante (`CMem.isConstant`). `runLine` diz onde elas estão em `consts`.
   A animação da variável nascendo só toca em linhas novas, nunca ao navegar.
 - O botão "Separar" troca o painel único (padrão) por dois: "Entrada" à esquerda (40%) e "Saída" à
   direita (60%), juntos no mesmo espaço do único. Para isso, o único continua no lugar, invisível,

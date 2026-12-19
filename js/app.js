@@ -50,7 +50,8 @@
   let recall = null; // posição ao navegar no histórico com ↑ e ↓
   // Linha parada esperando entrada do scanf: { src, input já digitado, partial: estado parcial }
   let waiting = null;
-  // Releitura que precisa de mais entrada: { inputs: Map(linha -> texto já digitado),
+  // Releitura que precisa de mais entrada: { i: a linha trocada, src: o código novo dela, ou null se
+  // só a entrada mudou, inputs: Map(linha -> texto já digitado),
   // at: a linha que está pedindo, used: o que ela já recebeu, partial: estado parcial }
   let redo = null;
   let split = false; // entrada e saída em painéis separados?
@@ -84,6 +85,7 @@
   };
   // As linhas do usuário ficam dentro do main: são mostradas com esta indentação.
   const INDENT = '    ';
+  const indentFor = (h) => INDENT.repeat((h.res.indent || 0) + 1);
 
   function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -197,25 +199,27 @@
    * linha (posição no histórico -> texto). As outras leem do buffer, se sobrou algo; senão,
    * recebem o que o usuário já tinha digitado para elas. Se ainda faltar entrada (por
    * exemplo, num scanf que antes era pulado por um if), devolve { needInput, at, used, partial }.
+   * Se `src` não for null, é o código novo da linha i.
    * Não altera nada: devolve os novos históricos, ou { error, line } se alguma linha falhar.
    */
-  function rerun(i, inputs) {
+  function rerun(i, inputs, src) {
     const hist = history.slice(0, i);
     const sts = states.slice(0, i + 1);
     for (const h of history.slice(i)) {
       const at = hist.length;
       const from = sts[at];
       const typed = inputs.get(at);
+      const code = at === i && src !== null ? src : h.src;
       let used = '';
-      let res = C.runLine(from, h.src, used);
+      let res = C.runLine(from, code, used);
       for (const text of typed === undefined ? [h.given, h.read] : [typed]) {
         if (!res.needInput || !text) continue;
         used = text;
-        res = C.runLine(from, h.src, used);
+        res = C.runLine(from, code, used);
       }
       if (res.needInput) return { needInput: true, at, used, partial: res.state };
       if (!res.ok) return { line: at, error: res.error };
-      record(hist, sts, h.src, res, used);
+      record(hist, sts, code, res, used);
       // guarda o que o usuário digitou, mesmo que desta vez não tenha sido usado
       if (typed === undefined) Object.assign(hist[at], { given: h.given, read: h.read });
     }
@@ -234,13 +238,18 @@
   function sendRedo() {
     const h = redoLine();
     if (!redo && redoField.value === shownInput(h)) return; // nada mudou
-    const i = history.indexOf(h);
+    const i = redo ? redo.i : history.indexOf(h);
     const inputs = new Map(redo ? redo.inputs : []);
     inputs.set(redo ? redo.at : i, (redo ? redo.used : '') + redoField.value + '\n');
-    const r = rerun(i, inputs);
+    retry(i, inputs, redo ? redo.src : null);
+  }
+
+  /** Tenta refazer o programa a partir da linha i, com outras entradas ou outro código nela. */
+  function retry(i, inputs, src) {
+    const r = rerun(i, inputs, src);
     clearError();
     if (r.needInput) {
-      redo = { inputs, at: r.at, used: r.used, partial: r.partial };
+      redo = { i, src, inputs, at: r.at, used: r.used, partial: r.partial };
       redoField.value = '';
       renderOutput();
       redoField.focus();
@@ -248,9 +257,10 @@
     }
     if (r.error) {
       const n = lineNumber(r.line);
+      const why = src === null ? 'com essa entrada' : 'com esse valor';
       resetRedo();
-      renderOutput();
-      showError({ error: `com essa entrada, a linha ${n} não funcionaria: ${r.error}. Os valores anteriores foram mantidos.` });
+      render();
+      showError({ error: `${why}, a linha ${n} não funcionaria: ${r.error}. Os valores anteriores foram mantidos.` });
     } else {
       history.splice(0, history.length, ...r.hist);
       states.splice(0, states.length, ...r.sts);
@@ -263,8 +273,26 @@
       resetRedo();
       render();
     }
-    redoField.focus();
-    redoField.select();
+    focusField(src !== null);
+  }
+
+  /** Põe o cursor no campo da linha em exibição, se houver: o do scanf ou o de uma constante. */
+  function focusField(preferConst) {
+    const inCode = els.lines.querySelector('.const');
+    const inTerm = redo || redoLine() ? redoField : null;
+    const field = preferConst ? inCode || inTerm : inTerm || inCode;
+    if (!field) return false;
+    field.focus();
+    field.select();
+    return true;
+  }
+
+  function cancelRedo() {
+    const inCode = !redoLine();
+    resetRedo();
+    clearError();
+    render();
+    focusField(inCode);
   }
 
   redoField.addEventListener('keydown', (e) => {
@@ -272,13 +300,79 @@
       e.preventDefault();
       sendRedo();
     } else if (e.key === 'Escape') {
-      resetRedo();
-      clearError();
-      renderOutput();
-      redoField.focus();
-      redoField.select();
+      cancelRedo();
     }
   });
+
+  // ------------------------------------------------------------ trocar uma constante do passado
+
+  /** As constantes atribuídas pela linha em exibição, ao navegar: int a = 10; ou a = 10; */
+  const constsOf = (h) => (step && h === bodyLines()[step - 1] && h.res.consts) || [];
+
+  /** A linha em exibição, com um campo no lugar de cada constante. */
+  function editableCode(h) {
+    const code = el('code');
+    const add = (text) => code.insertAdjacentHTML('beforeend', highlight(text));
+    let at = h.src.length - h.src.trimStart().length;
+    add(indentFor(h));
+    for (const { from, to } of constsOf(h)) {
+      add(h.src.slice(at, from));
+      code.append(constField(h, h.src.slice(from, to)));
+      at = to;
+    }
+    add(h.src.slice(at).trimEnd());
+    return code;
+  }
+
+  function constField(h, value) {
+    const field = inputField('Outro valor para esta constante');
+    const fit = () => { field.style.width = `${field.value.length + 2}ch`; };
+    field.className = 'const';
+    field.title = 'Digite outro valor e tecle Enter: esta linha e as seguintes rodam de novo';
+    field.value = value;
+    fit();
+    field.addEventListener('input', fit);
+    field.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        sendConsts(h, field);
+      } else if (e.key === 'Escape') {
+        resetRedo();
+        clearError();
+        render();
+        focusField(true);
+      }
+    });
+    return field;
+  }
+
+  function sendConsts(h, field) {
+    const i = history.indexOf(h);
+    const fields = [...els.lines.querySelectorAll('.const')];
+    let src = '';
+    let at = 0;
+    for (const [k, { from, to }] of constsOf(h).entries()) {
+      const text = fields[k].value.trim();
+      if (!C.isConstant(states[i], text)) {
+        showError({ error: "aqui só entra uma constante, como 20, -3.5, 'a' ou \"texto\": variáveis e expressões não valem" });
+        fields[k].focus();
+        fields[k].select();
+        return;
+      }
+      src += h.src.slice(at, from) + text;
+      at = to;
+    }
+    src += h.src.slice(at);
+    if (src !== h.src) {
+      retry(i, new Map(), src);
+      return;
+    }
+    // voltou ao valor de antes: desiste do que estava pendente
+    resetRedo();
+    clearError();
+    renderOutput();
+    field.select();
+  }
 
   // ------------------------------------------------------------ entrada (scanf)
 
@@ -433,9 +527,7 @@
       }
       if (i >= done) li.classList.add('is-future');
       li.append(el('span', 'lineno', String(head.length + i + 1)));
-      const code = el('code');
-      code.innerHTML = highlight(INDENT.repeat((h.res.indent || 0) + 1) + h.src.trim());
-      li.append(code);
+      li.append(editableCode(h));
       if (h.ignored) {
         li.title = 'Esta linha não muda a memória';
         li.append(el('span', 'note', 'sem efeito na memória'));
@@ -446,6 +538,7 @@
         li.title = 'Esta linha foi pulada: a condição não permitiu chegar nela';
       }
       if (note) li.append(el('span', 'note', note));
+      else if (constsOf(h).length) li.append(el('span', 'note', 'Enter muda o valor'));
       els.lines.append(li);
     });
     if (step === null) {
@@ -561,7 +654,7 @@
     split = !split;
     renderOutput();
     if (asking()) stdin.focus();
-    else if (redoLine()) redoField.focus();
+    else if (redo || redoLine()) redoField.focus();
   }
 
   function arrange() {
@@ -762,12 +855,7 @@
       move(delta);
       // com o mouse, o cursor de texto volta para a digitação; com o teclado, o foco fica no botão
       if (!e.detail) return;
-      if (redoLine()) {
-        redoField.focus();
-        redoField.select();
-      } else {
-        (asking() ? stdin : els.input).focus();
-      }
+      if (!focusField(false)) (asking() ? stdin : els.input).focus();
     });
   }
   els.undo.addEventListener('click', undo);
