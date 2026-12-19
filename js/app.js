@@ -23,6 +23,7 @@
     ioIn: $('#io-in'),
     ioOut: $('#io-out'),
     ioToggle: $('#io-toggle'),
+    theme: $('#theme'),
     back: $('#back'),
     forward: $('#forward'),
   };
@@ -862,6 +863,27 @@
   els.clear.addEventListener('click', clearAll);
   els.arrange.addEventListener('click', arrange);
   els.ioToggle.addEventListener('click', toggleSplit);
+
+  // ------------------------------------------------------------ tema
+
+  // O escuro é o padrão. O index.html aplica o tema guardado antes de desenhar a página.
+  const root = document.documentElement;
+  const showTheme = () => {
+    const label = `Mudar para o tema ${root.dataset.theme === 'light' ? 'escuro' : 'claro'}`;
+    els.theme.title = label;
+    els.theme.setAttribute('aria-label', label);
+  };
+
+  els.theme.addEventListener('click', () => {
+    const light = root.dataset.theme !== 'light';
+    if (light) root.dataset.theme = 'light';
+    else delete root.dataset.theme;
+    showTheme();
+    try {
+      localStorage.setItem('evair-theme', light ? 'light' : 'dark');
+    } catch (_) { /* sem armazenamento: vale só até fechar a página */ }
+  });
+  showTheme();
 
   new ResizeObserver(drawArrows).observe(els.inner);
   window.addEventListener('resize', drawArrows);

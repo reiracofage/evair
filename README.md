@@ -15,6 +15,7 @@ Abra `index.html` no navegador. Não há dependências nem etapa de build.
 - **◀ / ▶**, no topo do painel de código, voltam e avançam uma linha na execução, sem apagar nada. A linha destacada é a última executada na memória mostrada, e as seguintes ficam apagadas. Ao digitar uma linha nova, a página volta para o fim do programa e continua dali
 - **Ler outro valor**: ao navegar até uma linha com `scanf` (inclusive a última), o que você digitou vira um campo editável. Troque o valor e tecle Enter: a linha e todas as seguintes rodam de novo. Se o valor novo levar a um `scanf` que antes era pulado por um `if`, a página pede a entrada dele também. Se você só continuar navegando, valem os valores de antes
 - **Trocar uma constante**: ao navegar até uma linha como `int a = 10;` ou `a = 20;`, a constante vira um campo editável no próprio código. Troque e tecle Enter: o código muda, e a linha e todas as seguintes rodam de novo (Esc volta ao valor de antes). Só vale para constantes: em `int a = b;`, `int a = 2 + 2;` ou `a += 5;` não há campo
+- O **sol**, no canto direito do topo, muda para o tema claro, e a **lua**, para o escuro (o padrão). O navegador lembra a escolha
 - **Desfazer** (ou Ctrl+Z com a entrada vazia) apaga a última linha
 - **Arraste** as caixas da memória com o mouse para reorganizar o desenho; as setas dos ponteiros acompanham. **Reposicionar** volta ao arranjo automático
 
@@ -32,10 +33,10 @@ Abra `index.html` no navegador. Não há dependências nem etapa de build.
   - ao lado de cada `if` aparece se a condição deu **verdadeiro** ou **falso**; as linhas puladas ficam apagadas, com a nota "não executada"
   - variáveis declaradas dentro de `{ }` somem da memória no `}`, e podem repetir o nome de uma variável de fora. Usar um ponteiro que apontava para uma delas dá erro explicado
 - estouro de inteiros (`char c = 200;` vira -56)
-- saída com `printf`, `puts` e `putchar`, no painel "Entrada/Saída" abaixo da memória, que só aparece depois que algo é impresso ou lido. A saída aparece em branco, e um cursor mostra onde entra o próximo texto
+- saída com `printf`, `puts` e `putchar`, no painel "Entrada/Saída" abaixo da memória, que só aparece depois que algo é impresso ou lido. A saída aparece na cor do texto, e um cursor mostra onde entra o próximo texto
   - `printf` aceita `%d %i %u %o %x %X %c %s %f %e %g %p %%`, com largura, precisão, flags (`-+ 0#`), `*` e os modificadores `hh h l ll z`
   - formato e argumentos de tipos diferentes dão erro explicado (por exemplo `%d` com um `double`), em vez do comportamento indefinido do C
-- entrada com `scanf`. Quando a linha precisa de entrada, o painel "Entrada/Saída" mostra um campo para digitar, como num terminal (Enter envia, Esc cancela). O que foi digitado aparece em amarelo
+- entrada com `scanf`. Quando a linha precisa de entrada, o painel "Entrada/Saída" mostra um campo para digitar, como num terminal (Enter envia, Esc cancela). O que foi digitado aparece em amarelo (âmbar, no tema claro)
   - aceita `%d %i %u %o %x %c %s %f %e %g`, com largura, `*` e os modificadores `hh h l ll z`, e texto fixo no formato, como `"%d/%d"`
   - o buffer de entrada funciona como no C: o que o `scanf` não leu fica para o próximo, e o painel mostra o que sobrou (por exemplo o `'\n'` que um `%c` seguinte leria)
   - erros explicados: faltou o `&`, tipo errado (`%f` com `double*` sugere `%lf`) e `%s` maior que o array (estouro de buffer)

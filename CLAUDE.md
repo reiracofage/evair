@@ -82,6 +82,11 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
 - O botão "Separar" troca o painel único (padrão) por dois: "Entrada" à esquerda (40%) e "Saída" à
   direita (60%), juntos no mesmo espaço do único. Para isso, o único continua no lugar, invisível,
   e os dois ficam por cima dele.
+- Há dois temas: o escuro (padrão) e o claro, escolhido no topo e guardado em
+  `localStorage` (`evair-theme`). O botão mostra o tema para o qual muda: sol no escuro, lua no claro.
+  Nos dois temas, o fundo do painel do código (`--panel`) é um pouco diferente do da memória (`--bg`):
+  no claro, o código é branco, e a memória, cinza. Toda cor é uma variável no começo do `style.css`, definida nos dois
+  temas: não use cores fixas no resto do arquivo. No claro, a saída é escura e a entrada, âmbar.
 
 ## Como testar
 
