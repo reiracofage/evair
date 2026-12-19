@@ -136,7 +136,7 @@ button {
 .lines li.fixed { cursor: default; user-select: none; }
 .lines li.fixed code { opacity: 0.55; }
 
-.lines li.ignored code { opacity: 0.45; }
+.lines li.ignored code, .lines li.skipped code { opacity: 0.45; }
 
 .lines .note {
   margin-left: auto;

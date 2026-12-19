@@ -7,17 +7,22 @@
  *     arrays de char inicializados com texto (char nome[] = "Ana")
  *   - atribuições (=, +=, -=, *=, /=, %=, &=, |=, ^=, <<=, >>=), ++ e --
  *   - expressões com operadores aritméticos, lógicos, bit a bit,
- *     comparações, ternário, casts, sizeof, & (endereço) e * (conteúdo)
+ *     comparações, casts, sizeof, & (endereço) e * (conteúdo)
  *   - saída: printf, puts e putchar; entrada: scanf
+ *   - if, else if e else, com ou sem chaves, e blocos { } com escopo próprio
+ *     (a condição precisa ser um booleano: mais estrito que o C)
  *   - #include de math.h, string.h, stdlib.h e stdbool.h, que liberam as suas
  *     funções e constantes (bool, true e false só existem com a stdbool.h)
  *
- * O estado é um objeto simples: { vars: [...], nextAddr, out, in, term, libs, rng }.
+ * O estado é um objeto simples: { vars: [...], nextAddr, out, in, term, libs, rng, ctl, dead }.
  *   libs: as bibliotecas incluídas além da stdio.h, na ordem
  *   rng:  o estado do rand(), ou null se ainda não foi usado
  *   out:  tudo o que o programa já imprimiu
  *   in:   o que foi digitado e ainda não foi lido (o buffer do stdin)
  *   term: o terminal, em pedaços { k: 'out' | 'in', s }, na ordem em que apareceram
+ *   ctl:  a pilha de blocos e ifs ainda abertos (veja "controle de fluxo")
+ *   dead: as variáveis de blocos que já terminaram, { name, addr, end }, para explicar
+ *         ponteiros que sobraram. Os endereços delas não são reaproveitados.
  * runLine() nunca altera o estado recebido: devolve um novo estado, ou um erro.
  */
 (function (root) {
@@ -81,7 +86,7 @@
 
   /** Lançado quando o scanf precisa de mais entrada do que a já digitada. */
   class NeedInput {}
-  const CONTROL = new Set(['if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default', 'break', 'continue', 'goto']);
+  const CONTROL = new Set(['for', 'while', 'do', 'switch', 'case', 'default', 'break', 'continue', 'goto']);
 
   const INT_T = { base: 'int', unsigned: false, ptr: 0 };
   const LONG_T = { base: 'long', unsigned: false, ptr: 0 };
@@ -246,14 +251,16 @@
   // ---------------------------------------------------------------- sintaxe
 
   const ASSIGN_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=']);
+  const COMPARE_OPS = new Set(['==', '!=', '<', '<=', '>', '>=']);
   const LEVELS = [
     ['||'], ['&&'], ['|'], ['^'], ['&'], ['==', '!='], ['<', '<=', '>', '>='], ['<<', '>>'],
     ['+', '-'], ['*', '/', '%'],
   ];
 
   class Parser {
-    constructor(toks, libs = []) {
-      this.t = toks;
+    constructor(src, libs = []) {
+      this.src = src;
+      this.t = tokenize(src);
       this.i = 0;
       this.libs = libs;
     }
@@ -283,11 +290,34 @@
       return stmts;
     }
 
+    /**
+     * Um passo da linha. O if, o else e as chaves são passos soltos, e não uma árvore,
+     * porque podem continuar nas linhas seguintes: quem junta tudo é o Exec, com a pilha ctl.
+     */
     parseStatement() {
       const t = this.peek();
-      if (this.accept(';')) return { k: 'empty' };
+      if (this.accept(';')) return { k: 'empty', pos: t.pos };
+      if (this.accept('{')) return { k: 'open', pos: t.pos };
+      if (this.accept('}')) return { k: 'close', pos: t.pos };
+      if (this.accept('else')) {
+        if (this.is('(')) this.rejectElseCondition();
+        return { k: 'else', pos: t.pos };
+      }
+      if (this.accept('if')) {
+        this.expect('(', "a condição do if fica entre parênteses, como if (x > 0)");
+        if (this.is(')')) throw new CError('faltou a condição do if', this.peek().pos);
+        const c = this.parseExpr();
+        this.expect(')', "faltou fechar a condição do if com ')'");
+        if (this.is('then')) throw new CError("em C não existe 'then': depois da condição vem direto a instrução ou {", this.peek().pos);
+        return { k: 'if', c, pos: t.pos };
+      }
+      if (this.accept('return')) {
+        if (!this.is(';')) this.parseExpr();
+        this.expect(';', "faltou o ';' no fim do return");
+        return { k: 'return', pos: t.pos };
+      }
       if (t.k === 'id' && CONTROL.has(t.v)) {
-        throw new CError(`'${t.v}' ainda não é suportado: por enquanto, digite declarações e atribuições`, t.pos);
+        throw new CError(`'${t.v}' ainda não é suportado: por enquanto, do controle de fluxo só há if e else`, t.pos);
       }
       if (t.k === 'id' && ['struct', 'union', 'enum', 'typedef'].includes(t.v)) {
         throw new CError(`'${t.v}' ainda não é suportado`, t.pos);
@@ -302,6 +332,23 @@
       const e = this.parseExpr();
       this.expect(';', "faltou o ';' no fim da instrução");
       return { k: 'expr', e };
+    }
+
+    /** else (x > 0) { ... }: o else não tem condição. Um else (x) = 1; continua valendo. */
+    rejectElseCondition() {
+      let depth = 0;
+      for (let o = 0; this.peek(o).k !== 'eof'; o++) {
+        const t = this.peek(o);
+        if (t.k !== 'op') continue;
+        if (t.v === '(') depth++;
+        if (t.v === ')' && --depth === 0) {
+          const after = this.peek(o + 1);
+          if (after.k === 'eof' || after.v === '{') {
+            throw new CError('o else não tem condição: para testar outra, use else if (...)', this.peek().pos);
+          }
+          return;
+        }
+      }
     }
 
     parseBaseType() {
@@ -379,8 +426,9 @@
     }
 
     parseAssign() {
-      const lhs = this.parseTernary();
+      const lhs = this.parseBin(0);
       const t = this.peek();
+      if (this.is('?')) throw new CError('o operador ternário (? :) não é permitido: use if e else', t.pos);
       if (t.k === 'op' && ASSIGN_OPS.has(t.v)) {
         this.next();
         return { k: 'assign', op: t.v, lhs, rhs: this.parseAssign(), pos: t.pos };
@@ -388,25 +436,36 @@
       return lhs;
     }
 
-    parseTernary() {
-      const c = this.parseBin(0);
-      const q = this.accept('?');
-      if (!q) return c;
-      const a = this.parseAssign();
-      this.expect(':');
-      const b = this.parseTernary();
-      return { k: 'cond', c, a, b, pos: q.pos };
-    }
-
     parseBin(level) {
       if (level === LEVELS.length) return this.parseUnary();
+      const start = this.peek().pos;
       let l = this.parseBin(level + 1);
       for (;;) {
         const t = this.peek();
         if (t.k !== 'op' || !LEVELS[level].includes(t.v)) return l;
         this.next();
-        l = { k: 'bin', op: t.v, l, r: this.parseBin(level + 1), pos: t.pos };
+        const r = this.parseBin(level + 1);
+        if (COMPARE_OPS.has(t.v)) this.rejectChain(start, l, t, r);
+        l = { k: 'bin', op: t.v, l, r, pos: t.pos };
       }
+    }
+
+    /**
+     * 1 < x < 10 compara o resultado de 1 < x (0 ou 1) com 10: quase nunca é o que se quer.
+     * Com parênteses, como em (a > 0) == (b > 0), a intenção é clara, e vale.
+     */
+    rejectChain(start, l, t, r) {
+      const isCompare = (n) => n.k === 'bin' && COMPARE_OPS.has(n.op) && !n.paren;
+      if (!isCompare(l) && !isCompare(r)) return;
+      const isEquality = (op) => op === '==' || op === '!=';
+      if (!isCompare(l) || isEquality(l.op) !== isEquality(t.v)) {
+        throw new CError('comparações encadeadas não são permitidas: separe-as com && ou use parênteses', t.pos);
+      }
+      const text = (from, to) => this.src.slice(from, to).trim();
+      const first = text(start, t.pos);
+      const middle = text(l.pos + l.op.length, t.pos);
+      const last = text(t.pos + t.v.length, this.peek().pos);
+      throw new CError(`comparações encadeadas não são permitidas: use ${first} && ${middle} ${t.v} ${last}`, t.pos);
     }
 
     parseTypeName() {
@@ -476,6 +535,10 @@
           e = { k: 'call', name: e.name, args, pos: e.pos };
         } else if (this.is('.') || this.is('->')) {
           throw new CError('structs ainda não são suportadas', t.pos);
+        } else if (this.is('and') || this.is('or')) {
+          throw new CError(`em C não se usa '${t.v}': escreva ${t.v === 'and' ? '&&' : '||'}`, t.pos);
+        } else if (e.k === 'var' && e.name === 'not' && t.k === 'id') {
+          throw new CError("em C não se usa 'not': escreva !", e.pos);
         } else {
           return e;
         }
@@ -495,13 +558,14 @@
         if ((t.v === 'true' || t.v === 'false') && !this.libs.includes('stdbool.h')) {
           throw new CError(`'${t.v}' vem da stdbool.h: ${includeHint('stdbool.h')}`, t.pos);
         }
-        if (t.v === 'true' || t.v === 'false') return { k: 'num', v: t.v === 'true' ? 1 : 0, isFloat: false, pos: t.pos };
+        if (t.v === 'true' || t.v === 'false') return { k: 'num', v: t.v === 'true' ? 1 : 0, isFloat: false, isBool: true, pos: t.pos };
         if (KEYWORDS.has(t.v)) throw new CError(`não esperava '${t.v}' aqui`, t.pos);
         return { k: 'var', name: t.v, pos: t.pos };
       }
       if (t.k === 'op' && t.v === '(') {
         const e = this.parseExpr();
         this.expect(')', "faltou fechar o parêntese com ')'");
+        e.paren = true;
         return e;
       }
       if (t.k === 'eof') throw new CError('a expressão está incompleta', t.pos);
@@ -515,7 +579,7 @@
   const MAX_ARRAY = 64;
 
   function createState() {
-    return { vars: [], nextAddr: STACK_START, out: '', in: '', term: [], libs: [], rng: null };
+    return { vars: [], nextAddr: STACK_START, out: '', in: '', term: [], libs: [], rng: null, ctl: [], dead: [] };
   }
 
   function cloneState(s) {
@@ -527,6 +591,8 @@
       term: [...s.term],
       libs: [...s.libs],
       rng: s.rng && { buf: [...s.rng.buf] },
+      ctl: s.ctl.map((f) => (f.names ? { ...f, names: [...f.names] } : { ...f })),
+      dead: [...s.dead],
     };
   }
 
@@ -544,6 +610,48 @@
     return c.v.isArray ? `${c.v.name}[${c.idx}]` : c.v.name;
   }
 
+  /**
+   * Identifica a variável na tela: o nome, ou nome#2, nome#3... se ela esconde outra de
+   * mesmo nome, de um bloco de fora.
+   */
+  const cellId = (c) => (c.v.isArray ? `${c.v.id}[${c.idx}]` : c.v.id);
+
+  // ---------------------------------------------------------------- controle de fluxo
+
+  /*
+   * A pilha state.ctl guarda o que ainda está aberto, de fora para dentro:
+   *   { k: 'block', run, from, names, indent }  um { esperando o }
+   *       run:   o bloco é executado?
+   *       from:  quantas variáveis existiam antes dele: as de depois somem no }
+   *       names: variáveis declaradas nele sem executar, { name, type, isArray }, só para conferir
+   *   { k: 'if', run, cond, stage, indent }
+   *       run:   o próprio if foi alcançado?
+   *       stage: 'then' ou 'else' esperando a instrução; 'after' esperando um possível else
+   * indent é o recuo da linha que abriu cada um, só para a interface.
+   */
+
+  /** O próximo passo seria executado? */
+  function isRunning(state) {
+    const f = state.ctl[state.ctl.length - 1];
+    if (!f) return true;
+    if (f.k === 'block' || f.stage === 'after') return f.run;
+    return f.run && (f.stage === 'then' ? f.cond : !f.cond);
+  }
+
+  /** Quantos níveis de recuo, dentro do main, a linha deve ter. */
+  function indentOf(state, line) {
+    const s = line.trim();
+    let i = state.ctl.length - 1;
+    let f = state.ctl[i];
+    if (f && f.stage === 'after') {
+      if (/^else\b/.test(s)) return f.indent;
+      while (i >= 0 && state.ctl[i].k === 'if') i--; // sem else, os ifs terminaram
+      f = state.ctl[i];
+    }
+    if (!f) return 0;
+    return s.startsWith(f.k === 'block' ? '}' : '{') ? f.indent : f.indent + 1;
+  }
+
   // ---------------------------------------------------------------- execução
 
   class Exec {
@@ -557,10 +665,173 @@
       if (input) state.in += input;
       this.changed = new Set();
       this.created = new Set();
+      this.indent = 0;
+      this.conds = []; // resultado de cada condição de if avaliada
+      this.ran = 0; // quantos passos foram executados e quantos foram pulados
+      this.skipped = 0;
+      this.ended = []; // variáveis que deixaram de existir
+    }
+
+    // ------------------------------------------------------------ if, else e blocos
+
+    top() { return this.s.ctl[this.s.ctl.length - 1]; }
+
+    /** Uma instrução inteira terminou: avança os ifs que esperavam por ela. */
+    complete() {
+      const { ctl } = this.s;
+      while (ctl.length && this.top().k === 'if') {
+        if (this.top().stage === 'then') {
+          this.top().stage = 'after';
+          return;
+        }
+        ctl.pop();
+      }
+    }
+
+    /** Executa um passo da linha, ou só confere os nomes se ele estiver num trecho pulado. */
+    step(st) {
+      const { ctl } = this.s;
+      const { indent } = this;
+      if (st.k === 'else') {
+        const f = this.top();
+        if (!f || f.stage !== 'after') {
+          throw new CError('este else não tem um if logo antes dele (confira se há um ; depois da condição ou se faltaram chaves)', st.pos);
+        }
+        f.stage = 'else';
+        this.count(isRunning(this.s));
+        return;
+      }
+      // não veio um else: os ifs que podiam ter um terminaram
+      while (this.top() && this.top().stage === 'after') {
+        ctl.pop();
+        this.complete();
+      }
+      const f = this.top();
+      const run = isRunning(this.s);
+      if (st.k === 'close') {
+        if (!f) throw new CError("este } não fecha nenhum bloco: o } do main já está na última linha", st.pos);
+        if (f.k === 'if') throw new CError(`faltou a instrução do ${f.stage === 'then' ? 'if' : 'else'} antes do }`, st.pos);
+        ctl.pop();
+        for (const v of this.s.vars.splice(f.from)) {
+          this.s.dead.push({ name: v.name, addr: v.addr, end: v.addr + sizeOf(v.type) * v.values.length });
+          this.ended.push(v.name);
+        }
+        this.complete();
+        return;
+      }
+      if (st.k === 'open') {
+        ctl.push({ k: 'block', run, from: this.s.vars.length, names: [], indent });
+        return;
+      }
+      this.count(run);
+      if (st.k === 'if') {
+        this.checkNames(st.c);
+        this.checkBool(st.c);
+        const cond = run && this.eval(st.c).v !== 0;
+        if (run) this.conds.push(cond);
+        ctl.push({ k: 'if', run, cond, stage: 'then', indent });
+        return;
+      }
+      if (st.k === 'decl' && f && f.k === 'if') {
+        throw new CError(`uma declaração não pode ser a instrução do ${f.stage === 'then' ? 'if' : 'else'}: coloque-a entre { }`, st.decls[0].pos);
+      }
+      if (!run) this.checkNames(st);
+      else if (st.k === 'return' && ctl.length) {
+        throw new CError('o return dentro de um bloco ou de um if ainda não é suportado: ele terminaria o programa aqui', st.pos);
+      } else this.exec(st);
+      this.complete();
+    }
+
+    /**
+     * A condição do if precisa ser um booleano: um valor bool, uma comparação, ou uma
+     * combinação deles com &&, || e !. O C aceitaria qualquer número, e até if (x = 5).
+     * Confere sem executar, para valer também nas partes que não seriam avaliadas.
+     */
+    checkBool(n) {
+      if (n.k === 'assign') {
+        throw new CError(n.op === '='
+          ? 'o = guarda um valor, não compara: para comparar, use =='
+          : `a condição do if precisa ser um booleano, e ${n.op} muda a variável`, n.pos);
+      }
+      if (n.k === 'bin') {
+        if (COMPARE_OPS.has(n.op)) return;
+        if (n.op === '&&' || n.op === '||') {
+          this.checkBool(n.l);
+          this.checkBool(n.r);
+          return;
+        }
+        if (n.op === '&' || n.op === '|') {
+          throw new CError(`o ${n.op} opera nos bits: para combinar condições, use ${n.op}${n.op}`, n.pos);
+        }
+      }
+      if (n.k === 'unary' && n.op === '!') {
+        this.checkBool(n.e);
+        return;
+      }
+      const t = this.typeOf(n);
+      if (n.isBool || (t && t.base === 'bool' && !t.ptr)) return;
+      const example = n.k === 'var' ? `${n.name} != ${t && t.ptr ? 'NULL' : 0}` : 'x > 0';
+      const what = n.k === 'var' && t ? `, e ${n.name} é ${typeName(t)}` : '';
+      throw new CError(`a condição do if precisa ser um booleano${what}: use uma variável bool ou uma comparação, como ${example}`, n.pos);
+    }
+
+    /** O tipo de uma expressão que designa memória (ou de um cast), sem executar; null nas outras. */
+    typeOf(n) {
+      if (n.k === 'cast') return n.type;
+      if (n.k === 'var') {
+        const all = [...this.s.vars, ...this.s.ctl.flatMap((f) => f.names || [])];
+        const v = all.findLast((v) => v.name === n.name);
+        return v ? (v.isArray ? pointerTo(v.type) : v.type) : null;
+      }
+      if (n.k === 'index' || (n.k === 'unary' && n.op === '*')) {
+        const t = this.typeOf(n.k === 'index' ? n.a : n.e);
+        return t && t.ptr ? pointee(t) : null;
+      }
+      if (n.k === 'unary' && n.op === '&') {
+        const t = this.typeOf(n.e);
+        return t && pointerTo(t);
+      }
+      if (n.k === 'preinc' || n.k === 'postinc') {
+        const t = this.typeOf(n.e);
+        return t && t.ptr ? t : null; // *p++ serve; b++ não é uma condição
+      }
+      if (n.k === 'bin' && (n.op === '+' || n.op === '-')) {
+        return [this.typeOf(n.l), this.typeOf(n.r)].find((t) => t && t.ptr) || null;
+      }
+      return null;
+    }
+
+    count(run) {
+      if (run) this.ran++;
+      else this.skipped++;
+    }
+
+    /** Num trecho pulado nada roda, mas, como no compilador, as variáveis precisam existir. */
+    checkNames(n) {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) {
+        n.forEach((x) => this.checkNames(x));
+      } else if (n.k === 'decl') {
+        const { names } = this.top();
+        for (const d of n.decls) {
+          if (names.some((v) => v.name === d.name)) throw new CError(`a variável '${d.name}' já foi declarada`, d.pos);
+          this.checkNames(d.arrayLen);
+          names.push({ name: d.name, type: d.type, isArray: d.isArray });
+          this.checkNames(d.init);
+        }
+      } else if (n.k === 'var') {
+        const skipped = this.s.ctl.some((f) => f.names && f.names.some((v) => v.name === n.name));
+        if (skipped || n.name === 'NULL' || this.s.vars.some((v) => v.name === n.name)) return;
+        const k = CONSTS[n.name];
+        if (!k) this.find(n.name, n.pos); // dá o erro de variável não declarada
+        else if (!this.s.libs.includes(k.lib)) throw new CError(`${n.name} é da biblioteca ${k.lib}: ${includeHint(k.lib)}`, n.pos);
+      } else {
+        Object.values(n).forEach((x) => this.checkNames(x));
+      }
     }
 
     find(name, pos) {
-      const v = this.s.vars.find((v) => v.name === name);
+      const v = this.s.vars.findLast((v) => v.name === name); // a do bloco mais de dentro
       if (!v) throw new CError(`a variável '${name}' não foi declarada`, pos);
       return v;
     }
@@ -591,7 +862,7 @@
         throw new CError(`${cellName(cell)} é bool: só aceita true, false, 0 ou 1 (recebeu ${shown})`, pos);
       }
       cell.v.values[cell.idx] = convert(r.v, target);
-      this.changed.add(cellName(cell));
+      this.changed.add(cellId(cell));
     }
 
     exec(stmt) {
@@ -600,7 +871,9 @@
     }
 
     declare(d) {
-      if (this.s.vars.some((v) => v.name === d.name)) {
+      // num bloco de dentro, dá para repetir o nome de uma variável de fora
+      const block = this.top();
+      if (this.s.vars.slice(block ? block.from : 0).some((v) => v.name === d.name)) {
         throw new CError(`a variável '${d.name}' já foi declarada`, d.pos);
       }
       let len = 1;
@@ -622,10 +895,12 @@
 
       const es = sizeOf(d.type);
       const addr = Math.ceil(this.s.nextAddr / es) * es; // alinhamento
-      const v = { name: d.name, type: d.type, isArray: d.isArray, addr, values: new Array(len).fill(undefined) };
+      const hidden = this.s.vars.filter((v) => v.name === d.name).length;
+      const id = hidden ? `${d.name}#${hidden + 1}` : d.name;
+      const v = { name: d.name, id, type: d.type, isArray: d.isArray, addr, values: new Array(len).fill(undefined) };
       this.s.vars.push(v);
       this.s.nextAddr = addr + es * len;
-      this.created.add(d.name);
+      this.created.add(id);
 
       const init = d.init;
       if (!init) return;
@@ -690,6 +965,10 @@
     deref(addr, ptrType, pos) {
       if (addr === 0) throw new CError('acesso por ponteiro NULL (num programa real: segmentation fault)', pos);
       const c = cellAt(this.s, addr);
+      const dead = !c && this.s.dead.find((v) => addr >= v.addr && addr < v.end);
+      if (dead) {
+        throw new CError(`o endereço ${hex(addr)} era da variável '${dead.name}', que deixou de existir no fim do bloco dela`, pos);
+      }
       if (!c) throw new CError(`o endereço ${hex(addr)} não pertence a nenhuma variável`, pos);
       const want = pointee(ptrType);
       if (!sameType(want, c.v.type)) {
@@ -772,8 +1051,6 @@
         }
         case 'call':
           return this.call(n);
-        case 'cond':
-          return this.eval(n.c).v ? this.eval(n.a) : this.eval(n.b);
         case 'bin': {
           if (n.op === '&&') {
             if (!this.eval(n.l).v) return { v: 0, t: INT_T };
@@ -900,7 +1177,7 @@
       }
       chars.forEach((ch, j) => {
         start.v.values[start.idx + j] = convert(ch.charCodeAt(0), start.v.type);
-        this.changed.add(cellName({ v: start.v, idx: start.idx + j }));
+        this.changed.add(cellId({ v: start.v, idx: start.idx + j }));
       });
     }
 
@@ -1063,7 +1340,7 @@
       }
       for (let j = 0; j < k; j++) {
         m.start.v.values[m.start.idx + j] = v;
-        this.changed.add(cellName({ v: m.start.v, idx: m.start.idx + j }));
+        this.changed.add(cellId({ v: m.start.v, idx: m.start.idx + j }));
       }
       return { v: m.r.v, t: m.r.t };
     }
@@ -1081,7 +1358,7 @@
       const vals = src.start.v.values.slice(src.start.idx, src.start.idx + k);
       vals.forEach((val, j) => {
         d.start.v.values[d.start.idx + j] = val;
-        this.changed.add(cellName({ v: d.start.v, idx: d.start.idx + j }));
+        this.changed.add(cellId({ v: d.start.v, idx: d.start.idx + j }));
       });
       return { v: d.r.v, t: d.r.t };
     }
@@ -1210,7 +1487,7 @@
         }
         const cell = this.deref(target.v, target.t, target.pos);
         cell.v.values[cell.idx] = convert(v, cell.v.type);
-        this.changed.add(cellName(cell));
+        this.changed.add(cellId(cell));
         count++;
       }
       this.s.in = inp.slice(i);
@@ -1250,7 +1527,7 @@
       }
       chars.forEach((ch, j) => {
         start.v.values[start.idx + j] = convert(ch.charCodeAt(0), start.v.type);
-        this.changed.add(cellName({ v: start.v, idx: start.idx + j }));
+        this.changed.add(cellId({ v: start.v, idx: start.idx + j }));
       });
     }
 
@@ -1454,14 +1731,14 @@
   // Linhas que fazem sentido num programa C completo, mas que aqui não mudam a memória.
   const IGNORED = [
     /^int\s+main\s*\([^)]*\)\s*\{?$/,
-    /^[{}]$/,
-    /^return\b[^;]*;$/,
   ];
 
   /**
    * Executa uma linha sobre o estado. Nunca altera `state`.
    * `input` é o texto digitado para esta linha (termina com '\n'), se o scanf pediu.
-   * Sucesso: { ok: true, state, created: [nomes], changed: [nomes de célula], printed: texto, ignored?, included? }
+   * Sucesso: { ok: true, state, created: [nomes], changed: [nomes de célula], printed: texto, ignored?, included?,
+   *            conds: [resultado de cada if avaliado], skipped: a linha foi pulada inteira?,
+   *            elseRan: a linha tem um else e algo dela foi executado?, ended: [variáveis que sumiram], indent }
    * Falta entrada: { ok: false, needInput: true, state: estado parcial, só para mostrar o terminal }
    * Erro:    { ok: false, error: mensagem, col }
    */
@@ -1469,16 +1746,29 @@
     const trimmed = line.trim();
     if (!trimmed) return { ok: true, state, created: [], changed: [], printed: '', ignored: true };
     if (trimmed.startsWith('#')) return include(state, line);
-    if (IGNORED.some((r) => r.test(trimmed))) {
+    if (IGNORED.some((r) => r.test(trimmed)) || (trimmed === '}' && !state.ctl.length)) {
       return { ok: true, state, created: [], changed: [], printed: '', ignored: true };
     }
     const next = cloneState(state);
     try {
-      const stmts = new Parser(tokenize(line), state.libs).parseProgram();
+      const stmts = new Parser(line, state.libs).parseProgram();
       const ex = new Exec(next, input);
-      stmts.forEach((s) => ex.exec(s));
+      ex.indent = indentOf(state, line);
+      stmts.forEach((s) => ex.step(s));
       ex.echo();
-      return { ok: true, state: next, created: [...ex.created], changed: [...ex.changed], printed: ex.printed };
+      return {
+        ok: true,
+        state: next,
+        created: [...ex.created],
+        changed: [...ex.changed],
+        printed: ex.printed,
+        ignored: stmts.length > 0 && stmts.every((s) => s.k === 'return') && !ex.skipped,
+        conds: ex.conds,
+        skipped: ex.skipped > 0 && !ex.ran,
+        elseRan: stmts.some((s) => s.k === 'else') && ex.ran > 0,
+        ended: ex.ended,
+        indent: ex.indent,
+      };
     } catch (e) {
       if (e instanceof CError) return { ok: false, error: e.message, col: e.col };
       if (e instanceof NeedInput) return { ok: false, needInput: true, state: next };
@@ -1567,7 +1857,7 @@
     return { text: String(v) };
   }
 
-  const api = { createState, runLine, formatValue, cellAt, typeName, sizeOf, hex };
+  const api = { createState, runLine, indentOf, formatValue, cellAt, typeName, sizeOf, hex };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CMem = api;
 })(typeof window !== 'undefined' ? window : globalThis);

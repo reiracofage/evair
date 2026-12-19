@@ -50,11 +50,12 @@
   let recall = null; // posição ao navegar no histórico com ↑ e ↓
   // Linha parada esperando entrada do scanf: { src, input já digitado, partial: estado parcial }
   let waiting = null;
-  // Releitura que precisa de mais entrada: { input já digitado, partial: estado parcial }
+  // Releitura que precisa de mais entrada: { inputs: Map(linha -> texto já digitado),
+  // at: a linha que está pedindo, used: o que ela já recebeu, partial: estado parcial }
   let redo = null;
   let split = false; // entrada e saída em painéis separados?
 
-  // Posições escolhidas pelo usuário ao arrastar: nome da variável -> { x, y }.
+  // Posições escolhidas pelo usuário ao arrastar: id da variável -> { x, y }.
   // Variáveis sem posição seguem o arranjo automático, abaixo das arrastadas.
   const positions = new Map();
 
@@ -93,7 +94,7 @@
 
   const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-  const TOKEN_RE = /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)|\b(0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*)\b|\b(bool|_Bool|true|false|int|char|short|long|float|double|unsigned|signed|const|void|return|sizeof|NULL|main)\b|\b([A-Za-z_]\w*)\b(?=\s*\()/g;
+  const TOKEN_RE = /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)|\b(0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*)\b|\b(bool|_Bool|true|false|int|char|short|long|float|double|unsigned|signed|const|void|return|if|else|sizeof|NULL|main)\b|\b([A-Za-z_]\w*)\b(?=\s*\()/g;
 
   function highlight(src) {
     return escapeHtml(src).replace(TOKEN_RE, (m, com, str, num, kw) => {
@@ -103,6 +104,18 @@
   }
 
   // ------------------------------------------------------------ ações
+
+  const listNames = (names) => names.join(', ').replace(/, ([^,]*)$/, ' e $1');
+
+  /** O que aconteceu no controle de fluxo da linha, para mostrar ao lado dela. */
+  function flowNote({ conds = [], skipped, elseRan, ended = [] }) {
+    const notes = [];
+    if (ended.length) notes.push(`${listNames(ended)} ${ended.length > 1 ? 'deixam' : 'deixa'} de existir`);
+    if (conds.length) notes.push(conds.map((c) => (c ? 'verdadeiro' : 'falso')).join(', '));
+    else if (skipped) notes.push('não executada');
+    else if (elseRan) notes.push('executa o else');
+    return notes.join(' · ');
+  }
 
   function submit(src) {
     if (waiting) {
@@ -180,31 +193,31 @@
   }
 
   /**
-   * Executa de novo a linha i com outra entrada, e depois todas as seguintes.
-   * Cada scanf seguinte lê do buffer, se sobrou algo; senão, recebe o que o usuário
-   * já tinha digitado para ele. Não altera nada: devolve os novos históricos, ou
-   * { error, line } se alguma linha falhar.
+   * Executa de novo a linha i e todas as seguintes. `inputs` traz a entrada nova de cada
+   * linha (posição no histórico -> texto). As outras leem do buffer, se sobrou algo; senão,
+   * recebem o que o usuário já tinha digitado para elas. Se ainda faltar entrada (por
+   * exemplo, num scanf que antes era pulado por um if), devolve { needInput, at, used, partial }.
+   * Não altera nada: devolve os novos históricos, ou { error, line } se alguma linha falhar.
    */
-  function rerun(i, input) {
+  function rerun(i, inputs) {
     const hist = history.slice(0, i);
     const sts = states.slice(0, i + 1);
     for (const h of history.slice(i)) {
-      const from = sts[sts.length - 1];
-      const first = hist.length === i;
-      let used = first ? input : '';
+      const at = hist.length;
+      const from = sts[at];
+      const typed = inputs.get(at);
+      let used = '';
       let res = C.runLine(from, h.src, used);
-      if (first && res.needInput) return { needInput: true, partial: res.state };
-      for (const old of [h.given, h.read]) {
-        if (!res.needInput || !old) continue;
-        used = old;
+      for (const text of typed === undefined ? [h.given, h.read] : [typed]) {
+        if (!res.needInput || !text) continue;
+        used = text;
         res = C.runLine(from, h.src, used);
       }
-      if (!res.ok) {
-        return { line: hist.length, error: res.needInput ? 'o scanf ficaria sem entrada para ler' : res.error };
-      }
+      if (res.needInput) return { needInput: true, at, used, partial: res.state };
+      if (!res.ok) return { line: at, error: res.error };
       record(hist, sts, h.src, res, used);
       // guarda o que o usuário digitou, mesmo que desta vez não tenha sido usado
-      if (!first) Object.assign(hist[hist.length - 1], { given: h.given, read: h.read });
+      if (typed === undefined) Object.assign(hist[at], { given: h.given, read: h.read });
     }
     if (!waiting) return { hist, sts };
     // a linha que está esperando no fim também parte da memória nova
@@ -215,23 +228,26 @@
     return { hist, sts, finished: true };
   }
 
+  /** O número, na tela, da i-ésima linha do histórico. */
+  const lineNumber = (i) => header().length + history.slice(0, i).filter((h) => !h.include).length + 1;
+
   function sendRedo() {
     const h = redoLine();
     if (!redo && redoField.value === shownInput(h)) return; // nada mudou
-    const input = (redo ? redo.input : '') + redoField.value + '\n';
     const i = history.indexOf(h);
-    const r = rerun(i, input);
+    const inputs = new Map(redo ? redo.inputs : []);
+    inputs.set(redo ? redo.at : i, (redo ? redo.used : '') + redoField.value + '\n');
+    const r = rerun(i, inputs);
     clearError();
     if (r.needInput) {
-      redo = { input, partial: r.partial };
+      redo = { inputs, at: r.at, used: r.used, partial: r.partial };
       redoField.value = '';
       renderOutput();
       redoField.focus();
       return;
     }
     if (r.error) {
-      const body = history.slice(0, r.line).filter((x) => !x.include).length;
-      const n = header().length + body + 1;
+      const n = lineNumber(r.line);
       resetRedo();
       renderOutput();
       showError({ error: `com essa entrada, a linha ${n} não funcionaria: ${r.error}. Os valores anteriores foram mantidos.` });
@@ -373,6 +389,7 @@
     renderLines();
     renderMemory();
     renderOutput();
+    indentInput();
     const used = header().length + bodyLines().length;
     els.nextno.textContent = used + 1;
     els.endno.textContent = used + 2;
@@ -380,6 +397,13 @@
     els.clear.disabled = history.length === 0;
     els.back.disabled = stepCount() === 0;
     els.forward.disabled = stepCount() === bodyLines().length;
+  }
+
+  /** Recua a caixa de digitação conforme os blocos abertos. Um } já volta para fora. */
+  function indentInput() {
+    const st = current();
+    els.input.style.paddingLeft = `${4 * (C.indentOf(st, els.input.value) + 1)}ch`;
+    els.input.placeholder = st.ctl.some((f) => f.k === 'block') ? '} fecha o bloco' : 'int evair = 42;';
   }
 
   function renderLines() {
@@ -410,12 +434,18 @@
       if (i >= done) li.classList.add('is-future');
       li.append(el('span', 'lineno', String(head.length + i + 1)));
       const code = el('code');
-      code.innerHTML = highlight(INDENT + h.src.trim());
+      code.innerHTML = highlight(INDENT.repeat((h.res.indent || 0) + 1) + h.src.trim());
       li.append(code);
       if (h.ignored) {
         li.title = 'Esta linha não muda a memória';
         li.append(el('span', 'note', 'sem efeito na memória'));
       }
+      const note = flowNote(h.res);
+      if (h.res.skipped) {
+        li.classList.add('skipped');
+        li.title = 'Esta linha foi pulada: a condição não permitiu chegar nela';
+      }
+      if (note) li.append(el('span', 'note', note));
       els.lines.append(li);
     });
     if (step === null) {
@@ -446,7 +476,7 @@
     const st = pending ? pending.partial : viewed();
     const field = asking() ? stdin : redoField;
     let segs = st.term;
-    let status = asking() ? STATUS.asking : redo ? STATUS.more : null;
+    let status = asking() ? STATUS.asking : redo ? moreStatus() : null;
     const h = pending ? null : redoLine();
     if (h) {
       // o campo entra no lugar do que tinha sido digitado nesta linha
@@ -480,6 +510,16 @@
     redo: { long: 'para ler outro valor, digite e tecle Enter · ou continue navegando', short: 'Enter lê outro valor' },
     more: { long: 'o scanf precisa de mais: digite e tecle Enter · Esc mantém o anterior', short: 'falta entrada · Esc desiste' },
   };
+
+  /** A releitura parou: falta entrada na própria linha ou num scanf mais adiante. */
+  function moreStatus() {
+    if (history[redo.at] === redoLine()) return STATUS.more;
+    const n = lineNumber(redo.at);
+    return {
+      long: `o scanf da linha ${n} precisa de entrada: digite e tecle Enter · Esc mantém o anterior`,
+      short: `linha ${n}: falta entrada · Esc desiste`,
+    };
+  }
 
   function outCursor() {
     const cursor = el('span', 'out-cursor');
@@ -540,11 +580,11 @@
     for (const v of st.vars) {
       const es = C.sizeOf(v.type);
       const box = el('div', 'var');
-      box.dataset.name = v.name;
+      box.dataset.name = v.id;
       box.title = 'Arraste para mudar a posição';
       if (v.isArray) box.classList.add('is-array');
       // a animação de nascer é só para linhas novas, não ao navegar na linha do tempo
-      if (created.has(v.name) && !last.replay) box.classList.add('is-new');
+      if (created.has(v.id) && !last.replay) box.classList.add('is-new');
 
       box.append(el('div', 'var-name', v.name));
       const row = el('div', 'var-cells');
@@ -567,8 +607,8 @@
           cell.append(el('span', 'idx', `[${i}]`));
           cell.title = cell.title || `${v.name}[${i}] em ${C.hex(v.addr + i * es)}`;
         }
-        const key = v.isArray ? `${v.name}[${i}]` : v.name;
-        if (changed.has(key) && !created.has(v.name)) cell.classList.add('is-changed');
+        const key = v.isArray ? `${v.id}[${i}]` : v.id;
+        if (changed.has(key) && !created.has(v.id)) cell.classList.add('is-changed');
         row.append(cell);
       });
       box.append(row);
@@ -703,6 +743,7 @@
       recall += e.key === 'ArrowUp' ? -1 : 1;
       recall = Math.max(0, Math.min(history.length, recall));
       els.input.value = recall === history.length ? '' : history[recall].src;
+      indentInput();
     } else if (e.key === 'Escape') {
       clearError();
     } else if (e.key === 'z' && (e.ctrlKey || e.metaKey) && els.input.value === '') {
@@ -713,6 +754,7 @@
 
   els.input.addEventListener('input', () => {
     els.form.classList.remove('has-error');
+    indentInput();
     goToEnd(); // a linha nova continua de onde o programa está
   });
   for (const [btn, delta] of [[els.back, -1], [els.forward, 1]]) {

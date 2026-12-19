@@ -17,9 +17,16 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
 
 - `js/interpreter.js`: interpretador do subconjunto de C, sem nenhuma dependência do DOM. Exporta `window.CMem`.
   - `runLine(state, line, input)` nunca altera o estado recebido: devolve um estado novo ou um erro.
-  - O estado é `{ vars, nextAddr, out, in, term, libs, rng }`: `out` é o que foi impresso, `in` é o
+  - O estado é `{ vars, nextAddr, out, in, term, libs, rng, ctl, dead }`: `out` é o que foi impresso, `in` é o
     buffer do stdin ainda não lido, `term` são os pedaços do terminal (`{ k: 'out' | 'in', s }`) em
     ordem, `libs` são as bibliotecas incluídas além da stdio.h, e `rng` é o estado do `rand()`.
+  - `ctl` é a pilha de blocos e ifs abertos, que passa de uma linha para outra. O parser devolve uma
+    lista plana de passos (`if`, `else`, `open`, `close`, instrução), e o `Exec.step` os junta com a
+    pilha. `indentOf(state, line)` dá o recuo da linha.
+  - `dead` são as variáveis de blocos terminados. Os endereços delas não são reaproveitados, para
+    que um ponteiro que sobrou sempre dê erro explicado.
+  - `v.id` identifica a variável na tela e em `created`/`changed`: é o nome, ou `x#2` se ela esconde
+    outra `x` de um bloco de fora.
   - Cada função está ligada à sua biblioteca em `FUNC_LIB`, e cada constante (`M_PI`, `RAND_MAX`...)
     em `CONSTS`. O parser recusa funções de bibliotecas não incluídas.
   - O `rand()` segue o algoritmo da glibc, e o estado dele fica em `state.rng`: com isso, desfazer e
@@ -45,6 +52,15 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
 - Onde o C real teria comportamento indefinido, o interpretador dá um **erro explicado** em vez de
   imitar o comportamento: `%d` com `double` no printf, `%f` com `double*` no scanf, leitura de lixo,
   índice fora do array, `%s` maior que o array (estouro de buffer)...
+- Linhas puladas por um `if` ficam no histórico, apagadas e com a nota "não executada", e contam como
+  passo na navegação. Nelas, a sintaxe e os nomes das variáveis são conferidos, mas nada roda.
+- A condição do `if` é estrita: só aceita um valor `bool` ou uma comparação, combinados com `&&`, `||`
+  e `!`. `if (x = 5)`, `if (x)` com inteiro e `if (1)` dão erro, mesmo valendo em C. `and`, `or` e
+  `not` também. `Exec.checkBool` confere pelo tipo, sem executar, inclusive nas linhas puladas.
+- Comparações encadeadas (`1 < x < 10`) e o operador ternário (`? :`) são proibidos em qualquer
+  expressão, dentro ou fora do `if`, mesmo valendo em C. Entre parênteses, uma comparação pode ser
+  comparada: `(a > 0) == (b > 0)`.
+- `return` executado dentro de um bloco ou `if` dá erro: ainda não há como terminar o programa.
 - `bool` é estrito: só aceita `true`, `false`, 0 ou 1. Converter outro valor exige cast explícito.
 - O buffer do stdin funciona como no C (sobra o `'\n'` depois de um `%d`, por exemplo), e a
   interface mostra o que sobrou nele.
@@ -54,7 +70,9 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   "Entrada/Saída". Os `#include` não contam como passo. Começar a digitar volta para o fim. Dá para
   navegar com o `scanf` esperando: o campo some no passado e volta, com o texto, no fim.
   Ao navegar até uma linha com `scanf` (inclusive a última), um campo permite ler outro valor: `rerun()` executa de novo a
-  linha e as seguintes, com as entradas já digitadas. É tudo ou nada: se alguma linha falhar, nada
+  linha e as seguintes, com as entradas já digitadas. Se uma linha
+  seguinte precisar de entrada (um `scanf` que antes era pulado), o campo pede a entrada dela também.
+  É tudo ou nada: se alguma linha falhar, nada
   muda e o erro diz qual foi. Navegar sem teclar Enter mantém os valores.
   A animação da variável nascendo só toca em linhas novas, nunca ao navegar.
 - O botão "Separar" troca o painel único (padrão) por dois: "Entrada" à esquerda (40%) e "Saída" à

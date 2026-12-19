@@ -13,7 +13,7 @@ Abra `index.html` no navegador. Não há dependências nem etapa de build.
 - **Enter** executa a linha
 - **↑ / ↓** navegam pelas linhas já digitadas
 - **◀ / ▶**, no topo do painel de código, voltam e avançam uma linha na execução, sem apagar nada. A linha destacada é a última executada na memória mostrada, e as seguintes ficam apagadas. Ao digitar uma linha nova, a página volta para o fim do programa e continua dali
-- **Ler outro valor**: ao navegar até uma linha com `scanf` (inclusive a última), o que você digitou vira um campo editável. Troque o valor e tecle Enter: a linha e todas as seguintes rodam de novo. Se você só continuar navegando, valem os valores de antes
+- **Ler outro valor**: ao navegar até uma linha com `scanf` (inclusive a última), o que você digitou vira um campo editável. Troque o valor e tecle Enter: a linha e todas as seguintes rodam de novo. Se o valor novo levar a um `scanf` que antes era pulado por um `if`, a página pede a entrada dele também. Se você só continuar navegando, valem os valores de antes
 - **Desfazer** (ou Ctrl+Z com a entrada vazia) apaga a última linha
 - **Arraste** as caixas da memória com o mouse para reorganizar o desenho; as setas dos ponteiros acompanham. **Reposicionar** volta ao arranjo automático
 
@@ -24,6 +24,12 @@ Abra `index.html` no navegador. Não há dependências nem etapa de build.
 - ponteiros (inclusive `int **pp`), `&`, `*`, `NULL` e aritmética de ponteiros
 - arrays de uma dimensão (`int v[3] = {1, 2, 3};`, `char nome[] = "Ana";`)
 - atribuições compostas, `++`/`--`, operadores aritméticos, lógicos e bit a bit, casts e `sizeof`
+- `if`, `else if` e `else`, com ou sem chaves, em uma ou várias linhas, e aninhados
+  - a condição precisa ser um booleano, mais estrito que o C: um valor `bool` ou uma comparação (`==`, `!=`, `<`, `<=`, `>`, `>=`), combinados com `&&`, `||` e `!`. `if (x = 5)` e `if (x)` com `x` inteiro dão erro explicado
+  - comparações encadeadas, como `1 < x < 10`, dão erro em qualquer expressão, com a sugestão `1 < x && x < 10`. Com parênteses, como `(a > 0) == (b > 0)`, valem
+  - o operador ternário (`? :`) não é permitido: use `if` e `else`
+  - ao lado de cada `if` aparece se a condição deu **verdadeiro** ou **falso**; as linhas puladas ficam apagadas, com a nota "não executada"
+  - variáveis declaradas dentro de `{ }` somem da memória no `}`, e podem repetir o nome de uma variável de fora. Usar um ponteiro que apontava para uma delas dá erro explicado
 - estouro de inteiros (`char c = 200;` vira -56)
 - saída com `printf`, `puts` e `putchar`, no painel "Entrada/Saída" abaixo da memória, que só aparece depois que algo é impresso ou lido. A saída aparece em branco, e um cursor mostra onde entra o próximo texto
   - `printf` aceita `%d %i %u %o %x %X %c %s %f %e %g %p %%`, com largura, precisão, flags (`-+ 0#`), `*` e os modificadores `hh h l ll z`
@@ -36,7 +42,7 @@ Abra `index.html` no navegador. Não há dependências nem etapa de build.
 - erros explicados: variável não declarada, leitura de lixo, índice fora do array, ponteiro NULL...
 
 O código já começa dentro do `main`: `#include <stdio.h>`, `int main() {` e o `}` final são linhas fixas.
-Linhas como `return 0;` são aceitas, mas não mudam a memória.
+Linhas como `return 0;` são aceitas, mas não mudam a memória. Dentro de um bloco ou de um `if`, o `return` ainda não é suportado.
 
 ## Bibliotecas
 
