@@ -61,7 +61,7 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   índice fora do array, `%s` maior que o array (estouro de buffer)...
 - Linhas puladas por um `if` ficam no histórico, apagadas e com a nota "não executada", e contam como
   passo na navegação. Nelas, a sintaxe e os nomes das variáveis são conferidos, mas nada roda.
-- A condição do `if` e do `while` é estrita: só aceita um valor `bool` ou uma comparação, combinados com `&&`, `||`
+- A condição do `if`, do `while` e do `for` é estrita: só aceita um valor `bool` ou uma comparação, combinados com `&&`, `||`
   e `!`. `if (x = 5)`, `if (x)` com inteiro e `if (1)` dão erro, mesmo valendo em C. `and`, `or` e
   `not` também. `Exec.checkBool` confere pelo tipo, sem executar, inclusive nas linhas puladas.
 - Comparações encadeadas (`1 < x < 10`) e o operador ternário (`? :`) são proibidos em qualquer
@@ -71,12 +71,16 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   quando o corpo termina. Cada linha de cada volta é um passo do ◀ ▶. Um laço pode dar até 20
   voltas (`MAX_LAPS`), contadas de novo cada vez que o programa chega nele. `MAX_VISITS` (5000 passos por
   linha digitada) só protege a página de laços aninhados demais. Um erro numa volta diz a linha e a volta, e a
-  linha que fecha o laço não é aceita. `for`, `do`, `break` e `continue` ainda não existem.
-- Quando um `while` termina, a linha destacada (`at`, na visita) é a do `}` dele, ou a última do corpo sem
+  linha que fecha o laço não é aceita. `do`, `break` e `continue` ainda não existem.
+- O `for` é um `while` (`k: 'while'`, `word: 'for'` na pilha) com início e passo. O início roda quando a linha
+  do `for` é digitada; o passo roda no `Exec.loop`, na visita à linha do `for`, antes da condição. As
+  variáveis do início têm escopo próprio (`from` e `names` no quadro, como num bloco) e somem quando o laço
+  termina. A condição é obrigatória: `for (;;)` dá erro, porque ainda não há `break`.
+- Quando um `while` ou `for` termina, a linha destacada (`at`, na visita) é a do `}` dele, ou a última do corpo sem
   chaves. Se o laço todo está numa linha, é a próxima: a caixa de digitação, se ela ainda não existe.
 - A entrada do `scanf` vai para o buffer uma linha por vez, só quando ele precisa dela. Num laço, trocar
   a entrada de uma volta mantém as das outras.
-- `return` executado dentro de um bloco, `if` ou `while` dá erro: ainda não há como terminar o programa.
+- `return` executado dentro de um bloco, `if` ou laço dá erro: ainda não há como terminar o programa.
 - `bool` é estrito: só aceita `true`, `false`, 0 ou 1. Converter outro valor exige cast explícito.
 - O buffer do stdin funciona como no C (sobra o `'\n'` depois de um `%d`, por exemplo), e a
   interface mostra o que sobrou nele.

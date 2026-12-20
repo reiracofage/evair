@@ -9,7 +9,7 @@
  *   - expressões com operadores aritméticos, lógicos, bit a bit,
  *     comparações, casts, sizeof, & (endereço) e * (conteúdo)
  *   - saída: printf, puts e putchar; entrada: scanf
- *   - if, else if, else e while, com ou sem chaves, e blocos { } com escopo próprio
+ *   - if, else if, else, while e for, com ou sem chaves, e blocos { } com escopo próprio
  *     (a condição precisa ser um booleano: mais estrito que o C)
  *   - #include de math.h, string.h, stdlib.h e stdbool.h, que liberam as suas
  *     funções e constantes (bool, true e false só existem com a stdbool.h)
@@ -89,7 +89,7 @@
 
   /** Lançado quando o scanf precisa de mais entrada do que a já digitada. */
   class NeedInput {}
-  const CONTROL = new Set(['for', 'do', 'switch', 'case', 'default', 'break', 'continue', 'goto']);
+  const CONTROL = new Set(['do', 'switch', 'case', 'default', 'break', 'continue', 'goto']);
 
   const INT_T = { base: 'int', unsigned: false, ptr: 0 };
   const LONG_T = { base: 'long', unsigned: false, ptr: 0 };
@@ -315,13 +315,14 @@
       }
       if (this.accept('if')) return { k: 'if', c: this.parseCondition('if'), pos: t.pos };
       if (this.accept('while')) return { k: 'while', c: this.parseCondition('while'), pos: t.pos };
+      if (this.accept('for')) return this.parseFor(t);
       if (this.accept('return')) {
         if (!this.is(';')) this.parseExpr();
         this.expect(';', "faltou o ';' no fim do return");
         return { k: 'return', pos: t.pos };
       }
       if (t.k === 'id' && CONTROL.has(t.v)) {
-        throw new CError(`'${t.v}' ainda não é suportado: por enquanto, do controle de fluxo só há if, else e while`, t.pos);
+        throw new CError(`'${t.v}' ainda não é suportado: por enquanto, do controle de fluxo só há if, else, while e for`, t.pos);
       }
       if (t.k === 'id' && ['struct', 'union', 'enum', 'typedef'].includes(t.v)) {
         throw new CError(`'${t.v}' ainda não é suportado`, t.pos);
@@ -348,6 +349,29 @@
         if (this.is(w)) throw new CError(`em C não se usa '${w}' aqui: depois da condição vem direto a instrução ou {`, this.peek().pos);
       }
       return c;
+    }
+
+    /** for (início; condição; passo): o início e o passo podem faltar, a condição não. */
+    parseFor(t) {
+      this.expect('(', 'o for tem três partes entre parênteses, como for (int i = 0; i < n; i++)');
+      let init = null;
+      if (this.isTypeAt()) {
+        init = this.parseDeclaration(); // já lê o ;
+      } else if (!this.accept(';')) {
+        init = { k: 'expr', e: this.parseValue() };
+        this.expect(';', "faltou o ';' depois do início do for, como em for (i = 0; i < n; i++)");
+      }
+      if (this.is(';') || this.is(')')) {
+        throw new CError('faltou a condição do for: sem ela, o laço nunca terminaria', this.peek().pos);
+      }
+      const c = this.parseExpr();
+      this.expect(';', "faltou o ';' depois da condição do for, como em for (i = 0; i < n; i++)");
+      const inc = this.is(')') ? null : this.parseExpr();
+      this.expect(')', "faltou fechar o for com ')'");
+      for (const w of ['then', 'do']) {
+        if (this.is(w)) throw new CError(`em C não se usa '${w}' aqui: depois do for vem direto a instrução ou {`, this.peek().pos);
+      }
+      return { k: 'for', init, c, inc, pos: t.pos };
     }
 
     /** else (x > 0) { ... }: o else não tem condição. Um else (x) = 1; continua valendo. */
@@ -663,9 +687,11 @@
    *   { k: 'if', run, cond, stage, indent }
    *       run:   o próprio if foi alcançado?
    *       stage: 'then' ou 'else' esperando a instrução; 'after' esperando um possível else
-   *   { k: 'while', run, cond, pc, lap, indent }  esperando o corpo
-   *       pc:  a posição do while em state.code, para onde ele volta
-   *       lap: o número da volta atual
+   *   { k: 'while', word, run, cond, pc, lap, indent, from?, names? }  esperando o corpo
+   *       word: 'while' ou 'for', que é um while com início e passo
+   *       pc:   a posição do laço em state.code, para onde ele volta
+   *       lap:  o número da volta atual
+   *       from, names: no for, como no bloco: as variáveis declaradas no início somem no fim do laço
    * indent é o recuo da linha que abriu cada um, só para a interface.
    */
 
@@ -766,6 +792,8 @@
         this.visit(line, f);
         this.back = null;
         this.ran++;
+        this.testing = f.lap; // o passo do for ainda é da volta que terminou
+        if (st.inc) this.eval(st.inc);
         this.testing = f.lap + 1;
         const cond = this.eval(st.c).v !== 0;
         this.testing = null;
@@ -774,7 +802,7 @@
           if (f.lap >= MAX_LAPS) {
             this.testing = 0; // a mensagem já diz quantas voltas foram
             throw new CError(`o laço passou do limite de ${MAX_LAPS} voltas. ${this.s.code[f.pc + 1].st.k === 'empty'
-              ? 'O ; logo depois da condição do while é o corpo dele: um laço que não faz nada'
+              ? `O ; logo depois da condição do ${f.word} é o corpo dele: um laço que não faz nada`
               : 'Se ele deveria parar antes, confira se algo dentro dele faz a condição ficar falsa'}`, st.pos);
           }
           this.lap = f.lap + 1;
@@ -782,6 +810,7 @@
           return f.pc + 1;
         }
         this.laps = f.lap;
+        if (f.word === 'for') this.endScope(f.from);
         // o programa já saiu do laço: está no fim dele ou, se ele só tem uma linha, na próxima
         const end = this.s.code[pc - 1].line;
         this.at = end === line ? line + 1 : end;
@@ -854,6 +883,15 @@
           this.back = f; // o método loop testa a condição de novo
           return;
         }
+        if (f.word === 'for' && f.run) this.endScope(f.from); // não deu nenhuma volta
+      }
+    }
+
+    /** As variáveis declaradas depois das from primeiras deixam de existir. */
+    endScope(from) {
+      for (const v of this.s.vars.splice(from)) {
+        this.s.dead.push({ name: v.name, addr: v.addr, end: v.addr + sizeOf(v.type) * v.values.length });
+        this.ended.push(v.name);
       }
     }
 
@@ -870,7 +908,7 @@
       this.at = null;
       const { ctl } = this.s;
       const f = this.top();
-      const owner = f && (f.k === 'while' ? 'while' : f.stage === 'then' ? 'if' : 'else');
+      const owner = f && (f.k === 'while' ? f.word : f.stage === 'then' ? 'if' : 'else');
       if (st.k === 'else') {
         if (!f || f.stage !== 'after') {
           throw new CError('este else não tem um if logo antes dele (confira se há um ; depois da condição ou se faltaram chaves)', st.pos);
@@ -885,10 +923,7 @@
         if (!f) throw new CError("este } não fecha nenhum bloco: o } do main já está na última linha", st.pos);
         if (f.k !== 'block') throw new CError(`faltou a instrução do ${owner} antes do }`, st.pos);
         ctl.pop();
-        for (const v of this.s.vars.splice(f.from)) {
-          this.s.dead.push({ name: v.name, addr: v.addr, end: v.addr + sizeOf(v.type) * v.values.length });
-          this.ended.push(v.name);
-        }
+        this.endScope(f.from);
         this.complete();
         return;
       }
@@ -897,17 +932,34 @@
         return;
       }
       this.count(run);
-      if (st.k === 'if' || st.k === 'while') {
+      if (st.k === 'if' || st.k === 'while' || st.k === 'for') {
+        const loop = st.k === 'if' ? null : { k: 'while', word: st.k, run, cond: false, pc, lap: 1, indent };
+        if (st.k === 'for') {
+          // o início do for tem escopo próprio, como um bloco
+          Object.assign(loop, { from: this.s.vars.length, names: [] });
+          const outer = ctl.findLast((x) => x.k === 'while');
+          if (outer) this.testing = outer.lap; // um erro aqui é da volta do laço de fora, e não deste
+          ctl.push(loop);
+          if (st.init && run) {
+            this.noteConsts(st.init);
+            this.exec(st.init);
+          } else {
+            this.checkNames(st.init);
+          }
+          this.checkNames(st.inc);
+        }
         this.checkNames(st.c);
         this.checkBool(st.c, st.k);
         const cond = run && this.eval(st.c).v !== 0;
+        this.testing = null;
         if (run) this.conds.push(cond);
-        if (st.k === 'if') {
+        if (!loop) {
           ctl.push({ k: 'if', run, cond, stage: 'then', indent });
-        } else {
-          if (cond) this.lap = 1;
-          ctl.push({ k: 'while', run, cond, pc, lap: 1, indent });
+          return;
         }
+        if (cond) this.lap = 1;
+        loop.cond = cond;
+        if (st.k === 'while') ctl.push(loop);
         return;
       }
       if (st.k === 'decl' && f && f.k !== 'block') {
@@ -915,7 +967,7 @@
       }
       if (!run) this.checkNames(st);
       else if (st.k === 'return' && ctl.length) {
-        throw new CError('o return dentro de um bloco, if ou while ainda não é suportado: ele terminaria o programa aqui', st.pos);
+        throw new CError('o return dentro de um bloco, if ou laço ainda não é suportado: ele terminaria o programa aqui', st.pos);
       } else {
         this.noteConsts(st);
         this.exec(st);
@@ -924,7 +976,7 @@
     }
 
     /**
-     * A condição do if e do while precisa ser um booleano: um valor bool, uma comparação, ou uma
+     * A condição do if, do while e do for precisa ser um booleano: um valor bool, uma comparação, ou uma
      * combinação deles com &&, || e !. O C aceitaria qualquer número, e até if (x = 5).
      * Confere sem executar, para valer também nas partes que não seriam avaliadas.
      */

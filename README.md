@@ -38,6 +38,9 @@ Abra https://reiracofage.github.io/evair/ ou, com uma cópia do projeto, o `inde
   - **◀ / ▶** passam por cada linha de cada volta, e a nota ao lado do `while` diz a volta em que se está ou quantas ele deu. Quando o laço termina, o destaque vai para o `}` dele ou, se ele tem uma linha só, para a próxima linha
   - um `scanf` dentro do laço pede entrada em cada volta, mostrando a memória daquele momento
   - a condição segue as mesmas regras do `if`. Cada laço pode dar até 20 voltas: passar disso dá erro explicado. Num laço dentro de outro, a conta recomeça cada vez que o programa chega nele
+- `for`, que funciona igual ao `while`: `for (int i = 0; i < n; i++)`. O início roda uma vez, e o passo (`i++`), no fim de cada volta, na linha do `for`
+  - uma variável declarada no início do `for` só existe dentro dele, e some da memória quando o laço termina
+  - o início e o passo podem ficar vazios (`for (; i < n;)`), mas a condição não: sem ela, o laço nunca terminaria
 - estouro de inteiros (`char c = 200;` vira -56)
 - saída com `printf`, `puts` e `putchar`, no painel "Entrada/Saída" abaixo da memória, que só aparece depois que algo é impresso ou lido. A saída aparece na cor do texto, e um cursor mostra onde entra o próximo texto
   - `printf` aceita `%d %i %u %o %x %X %c %s %f %e %g %p %%`, com largura, precisão, flags (`-+ 0#`), `*` e os modificadores `hh h l ll z`
@@ -50,7 +53,7 @@ Abra https://reiracofage.github.io/evair/ ou, com uma cópia do projeto, o `inde
 - erros explicados: variável não declarada, leitura de lixo, índice fora do array, ponteiro NULL...
 
 O código já começa dentro do `main`: `#include <stdio.h>`, `int main() {` e o `}` final são linhas fixas.
-Linhas como `return 0;` são aceitas, mas não mudam a memória. Dentro de um bloco, `if` ou `while`, o `return` ainda não é suportado.
+Linhas como `return 0;` são aceitas, mas não mudam a memória. Dentro de um bloco, `if`, `while` ou `for`, o `return` ainda não é suportado.
 
 ## Bibliotecas
 
