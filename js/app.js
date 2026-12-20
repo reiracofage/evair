@@ -130,7 +130,7 @@
     else if (skipped) notes.push('não executada');
     else if (elseRan) notes.push('executa o else');
     if (laps) notes.push(laps === 1 ? 'fim após 1 volta' : `fim após ${laps} voltas`);
-    if (lap) notes.push(`volta ${lap}`);
+    if (lap) notes.push(`${lap}ª volta`);
     return notes.join(' · ');
   }
 
@@ -500,7 +500,7 @@
     let text = res.error;
     if (res.line < history.length) {
       // o erro apareceu numa linha anterior, repetida por um laço
-      text = `na linha ${lineNumber(res.line)}${res.lap ? `, na volta ${res.lap} do laço` : ''}: ${text}`;
+      text = `na linha ${lineNumber(res.line)}${res.lap ? `, na ${res.lap}ª volta do laço` : ''}: ${text}`;
     }
     els.error.append(el('strong', null, 'Erro: '), document.createTextNode(text));
     if (typeof res.col === 'number') {
@@ -913,6 +913,16 @@
       if (!focusField(false)) (asking() ? stdin : els.input).focus();
     });
   }
+
+  // Ctrl+← e Ctrl+→ fazem o mesmo que ◀ e ▶, de qualquer lugar da página. Com a tecla segurada,
+  // a repetição do teclado continua navegando.
+  document.addEventListener('keydown', (e) => {
+    const delta = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!delta || !e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+    e.preventDefault();
+    move(delta);
+    if (!focusField(false)) (asking() ? stdin : els.input).focus();
+  }, true);
   els.undo.addEventListener('click', undo);
   els.clear.addEventListener('click', clearAll);
   els.arrange.addEventListener('click', arrange);
