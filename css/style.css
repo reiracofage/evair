@@ -231,6 +231,12 @@ button {
 
 .lines li.ignored code, .lines li.skipped code { opacity: 0.45; }
 
+/* o começo de cada função, e o da main, quando há funções acima dela */
+.lines li.starts { margin-top: 12px; }
+
+/* a caixa de digitação, quando ela fica dentro de uma função sendo escrita */
+.lines li.entry-slot { display: block; padding: 2px 0; }
+
 .lines .note {
   margin-left: auto;
   font: 12px var(--sans);
@@ -511,11 +517,41 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 
 .cells {
   display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 28px 32px 80px;
+}
+
+/* o quadro de cada função em execução, como na pilha de chamadas: a main embaixo */
+.frame-cells {
+  position: relative;
+  display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   gap: 64px 36px;
-  padding: 28px 32px 80px;
 }
+
+.frame:not(.bare) {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 20px 34px;
+  background: color-mix(in srgb, var(--panel) 55%, transparent);
+}
+
+.frame.is-running { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+
+.frame-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 14px;
+  font: 12px var(--sans);
+  color: var(--muted);
+}
+
+.frame-head code { color: var(--fn); font-size: 13px; font-weight: 600; }
+
+.frame-empty { margin: 0; color: var(--faint); font: italic 12px var(--sans); }
 
 .empty {
   position: absolute;
@@ -653,3 +689,5 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
   .lines { max-height: 30vh; }
   .tagline { display: none; }
 }
+
+.closing[hidden] { display: none; }

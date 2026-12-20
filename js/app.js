@@ -26,6 +26,7 @@
     theme: $('#theme'),
     back: $('#back'),
     forward: $('#forward'),
+    closing: $('#closing'),
   };
 
   // Campo onde se digita a entrada do scanf, dentro do terminal.
@@ -65,22 +66,50 @@
 
   const current = () => states[states.length - 1];
 
-  // Cabeçalho fixo: a stdio.h, as bibliotecas incluídas pelo usuário e o início do main.
-  const header = () => [
-    '#include <stdio.h>',
-    ...history.filter((h) => h.include).map((h) => h.src.trim()),
-    'int main() {',
-  ];
-  const bodyLines = () => history.filter((h) => !h.include);
+  /**
+   * As linhas na ordem do arquivo: os #include, as funções (cada uma logo acima de quem a chamou),
+   * a main e a caixa de digitação, que fica dentro da função sendo escrita.
+   * Cada item é { kind: 'fixed' | 'line' | 'form' | 'end', n: número da linha, src?, h?, i? }.
+   */
+  function layout() {
+    const st = current();
+    const w = C.writing(st);
+    const items = [{ kind: 'fixed', src: '#include <stdio.h>' }];
+    history.forEach((h) => { if (h.include) items.push({ kind: 'fixed', src: h.src.trim(), include: true }); });
+    const linesOf = (fn) => history.flatMap((h, i) => (!h.include && h.res.fn === fn ? [{ kind: 'line', h, i }] : []));
+    const form = { kind: 'form' };
+    for (const fn of st.order) {
+      if (w && w.need && w.caller === fn) items.push(form);
+      const own = linesOf(fn);
+      if (own.length) own[0].starts = true;
+      items.push(...own);
+      if (w && !w.need && w.fn === fn) items.push(form);
+    }
+    if (w && w.need && w.caller === 'main') items.push(form);
+    items.push({ kind: 'fixed', src: 'int main() {', starts: st.order.length > 0 }, ...linesOf(undefined));
+    if (!w) items.push(form);
+    items.push({ kind: 'end', src: '}' });
+    items.forEach((it, k) => { it.n = k + 1; });
+    return items;
+  }
 
   /**
-   * Os passos da linha do tempo: cada visita do programa a uma linha do main. Num while, a
-   * mesma linha é visitada uma vez por volta. Com o scanf esperando, inclui o que já rodou.
+   * Os passos da linha do tempo: cada visita do programa a uma linha. Num while, a mesma linha é
+   * visitada uma vez por volta. Com o scanf esperando, inclui o que já rodou. Enquanto uma função
+   * é escrita, cada linha executa de novo a linha que a chamou (as do mesmo group): só vale a última.
    */
-  const steps = () => [
-    ...bodyLines().flatMap((h) => h.res.trace),
-    ...(waiting ? waiting.res.trace : []),
-  ];
+  const steps = () => {
+    const all = history.filter((h) => !h.include).map((h) => h.res);
+    if (waiting) all.push(waiting.res);
+    const later = new Set();
+    const kept = [];
+    for (let k = all.length - 1; k >= 0; k--) {
+      const r = all[k];
+      if (r.group === undefined || !later.has(r.group)) kept.push(r.trace);
+      if (r.group !== undefined) later.add(r.group);
+    }
+    return kept.reverse().flat();
+  };
   const stepCount = () => (step === null ? steps().length : step);
   /** O passo do passado em exibição, ou null. */
   const viewedStep = () => (step ? steps()[step - 1] : null);
@@ -96,9 +125,9 @@
     const v = viewedStep();
     return v && v.typed.length && v.owner < history.length ? v : null;
   };
-  // As linhas do usuário ficam dentro do main: são mostradas com esta indentação.
+  // As linhas da main ficam dentro dela, com um recuo a mais; as das funções, não.
   const INDENT = '    ';
-  const indentFor = (h) => INDENT.repeat((h.res.indent || 0) + 1);
+  const indentFor = (h) => INDENT.repeat((h.res.indent || 0) + (h.res.fn ? 0 : 1));
 
   function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -122,15 +151,22 @@
 
   const listNames = (names) => names.join(', ').replace(/, ([^,]*)$/, ' e $1');
 
+  const fnLabel = (fn) => (fn === 'main' ? 'a main' : fn);
+
   /** O que aconteceu no controle de fluxo da linha, para mostrar ao lado dela. */
-  function flowNote({ conds = [], lap, laps, skipped, elseRan, ended = [] }) {
+  function flowNote({ conds = [], lap, laps, skipped, elseRan, ended = [], calls, waits, calledBy, ret, backTo, state }) {
     const notes = [];
+    if (calledBy) notes.push(calledBy === 'main' ? 'chamada pela main' : `chamada por ${calledBy}`);
     if (ended.length) notes.push(`${listNames(ended)} ${ended.length > 1 ? 'deixam' : 'deixa'} de existir`);
     if (conds.length) notes.push(conds.map((c) => (c ? 'verdadeiro' : 'falso')).join(', '));
     else if (skipped) notes.push('não executada');
     else if (elseRan) notes.push('executa o else');
     if (laps) notes.push(laps === 1 ? 'fim após 1 volta' : `fim após ${laps} voltas`);
     if (lap) notes.push(`${lap}ª volta`);
+    if (waits) notes.push(`${calls} ainda não existe: escreva-a acima`);
+    else if (calls) notes.push(`chama ${calls}`);
+    if (ret) notes.push(`devolve ${C.formatValue(state, ret.v, ret.t).text} para ${fnLabel(backTo)}`);
+    else if (backTo) notes.push(`volta para ${fnLabel(backTo)}`);
     return notes.join(' · ');
   }
 
@@ -255,7 +291,7 @@
   }
 
   /** O número, na tela, da i-ésima linha do histórico. */
-  const lineNumber = (i) => header().length + history.slice(0, i).filter((h) => !h.include).length + 1;
+  const lineNumber = (i) => layout().find((it) => it.i === i).n;
 
   function sendRedo() {
     const v = redoStep();
@@ -266,8 +302,9 @@
     if (redo) {
       inputs.set(redo.at, redo.used + text);
     } else {
-      // a linha que fecha um while pode ter lido várias entradas, uma por volta: troca só a deste passo
-      const all = history[i].res.trace.flatMap((x) => x.typed);
+      // a linha que fecha um while pode ter lido várias entradas, uma por volta: troca só a deste passo.
+      // Enquanto uma função é escrita, a execução inclui o que outras linhas leram: ficam de fora.
+      const all = history[i].res.trace.filter((x) => x.owner === i).flatMap((x) => x.typed);
       all.splice(v.typedAt, v.typed.length, text);
       inputs.set(i, all.join(''));
     }
@@ -526,9 +563,6 @@
     renderMemory();
     renderOutput();
     indentInput();
-    const used = header().length + bodyLines().length;
-    els.nextno.textContent = used + 1;
-    els.endno.textContent = used + 2;
     els.undo.disabled = history.length === 0;
     els.clear.disabled = history.length === 0;
     els.back.disabled = stepCount() === 0;
@@ -538,26 +572,21 @@
   /** Recua a caixa de digitação conforme os blocos abertos. Um } já volta para fora. */
   function indentInput() {
     const st = current();
-    els.input.style.paddingLeft = `${4 * (C.indentOf(st, els.input.value) + 1)}ch`;
-    els.input.placeholder = st.ctl.some((f) => f.k === 'block') ? '} fecha o bloco' : 'int evair = 42;';
+    const w = C.writing(st);
+    els.input.style.paddingLeft = `${4 * (C.indentOf(st, els.input.value) + (w ? 0 : 1))}ch`;
+    if (w) els.input.placeholder = w.need ? w.hint : w.depth > 1 ? '} fecha o bloco' : `} termina ${w.fn}`;
+    else els.input.placeholder = st.ctl.some((f) => f.k === 'block') ? '} fecha o bloco' : 'int evair = 42;';
   }
 
   function renderLines() {
     const scroll = els.lines.scrollTop;
+    const focused = document.activeElement === els.input;
+    els.lines.after(els.form); // a caixa volta para o lugar dela antes de redesenhar a lista
     els.lines.innerHTML = '';
-    const head = header();
+    const items = layout();
+    const writing = !!C.writing(current());
     const newest = history[history.length - 1];
     const newestInclude = newest && newest.include ? newest.src.trim() : null;
-    head.forEach((src, i) => {
-      const li = el('li', 'fixed');
-      li.title = 'Linha fixa: não pode ser alterada';
-      if (src === newestInclude) li.title = 'Biblioteca incluída: Desfazer a remove';
-      li.append(el('span', 'lineno', String(i + 1)));
-      const code = el('code');
-      code.innerHTML = highlight(src);
-      li.append(code);
-      els.lines.append(li);
-    });
     const all = steps();
     const done = step === null ? all.length : step;
     const shown = step ? all[step - 1] : null; // passado adiante para não remontar os passos a cada linha
@@ -569,9 +598,34 @@
     const past = new Map(all.slice(0, done).map((v) => [v.line, v]));
     const next = new Map(all.slice(done).reverse().map((v) => [v.line, v]));
     let currentLine = null;
-    history.forEach((h, i) => {
-      if (h.include) return;
+    let formSlot = null;
+    for (const it of items) {
+      if (it.kind === 'form') {
+        els.nextno.textContent = it.n;
+        if (!writing) continue; // fora da escrita de uma função, a caixa fica embaixo da lista
+        formSlot = el('li', 'entry-slot');
+        formSlot.append(els.form);
+        els.lines.append(formSlot);
+        continue;
+      }
+      if (it.kind === 'end') {
+        els.endno.textContent = it.n;
+        if (!writing) continue;
+      }
+      if (it.kind !== 'line') {
+        const li = el('li', 'fixed');
+        if (it.starts) li.classList.add('starts');
+        li.title = it.src === newestInclude ? 'Biblioteca incluída: Desfazer a remove' : 'Linha fixa: não pode ser alterada';
+        li.append(el('span', 'lineno', String(it.n)));
+        const code = el('code');
+        code.innerHTML = highlight(it.src);
+        li.append(code);
+        els.lines.append(li);
+        continue;
+      }
+      const { h, i } = it;
       const li = el('li', h.ignored ? 'user ignored' : 'user');
+      if (it.starts) li.classList.add('starts');
       // num while, as linhas abaixo da atual ainda vão rodar nesta volta
       const isFuture = !past.has(i) || (i > now && next.has(i));
       const v = (isFuture ? next : past).get(i);
@@ -580,31 +634,36 @@
         li.setAttribute('aria-current', 'step');
         currentLine = li;
       }
-      if (isFuture && i !== now) li.classList.add('is-future');
-      li.append(el('span', 'lineno', String(lineNumber(i))));
+      if (isFuture && i !== now && v) li.classList.add('is-future');
+      li.append(el('span', 'lineno', String(it.n)));
       li.append(editableCode(h, shown));
       if (h.ignored) {
         li.title = 'Esta linha não muda a memória';
         li.append(el('span', 'note', 'sem efeito na memória'));
       }
-      const note = flowNote(v);
-      if (v.skipped) {
+      // uma linha de função que nunca rodou: a função terminou antes, ou nunca foi alcançada
+      const never = !v && !/^\s*(\/\/|\/\*|\}\s*$|$)/.test(h.src);
+      const note = v ? flowNote(v) : never ? 'não executada' : '';
+      if ((v && v.skipped) || never) {
         li.classList.add('skipped');
-        li.title = 'Esta linha foi pulada: a condição não permitiu chegar nela';
+        li.title = never ? 'Esta linha não foi executada' : 'Esta linha foi pulada: a condição não permitiu chegar nela';
       }
       if (note) li.append(el('span', 'note', note));
       else if (constsOf(h, shown).length) li.append(el('span', 'note', 'Enter muda o valor'));
       els.lines.append(li);
-    });
-    if (step === null && !(waiting && currentLine)) {
+    }
+    els.closing.hidden = writing;
+    if (focused) els.input.focus();
+    const target = step === null && formSlot && !waiting ? formSlot : currentLine;
+    if (step === null && !formSlot && !(waiting && currentLine)) {
       els.lines.scrollTop = els.lines.scrollHeight;
-    } else if (!currentLine) {
+    } else if (!target) {
       els.lines.scrollTop = 0;
     } else {
       // mantém a rolagem, e só mexe nela se a linha destacada estiver fora da vista
       els.lines.scrollTop = scroll;
       const box = els.lines.getBoundingClientRect();
-      const line = currentLine.getBoundingClientRect();
+      const line = target.getBoundingClientRect();
       if (line.top < box.top) els.lines.scrollTop -= box.top - line.top + line.height;
       else if (line.bottom > box.bottom) els.lines.scrollTop += line.bottom - box.bottom + line.height;
     }
@@ -723,7 +782,28 @@
     const created = new Set(last ? last.created : []);
     const changed = new Set(last ? last.changed : []);
     els.cells.innerHTML = '';
-    els.empty.hidden = st.vars.length > 0;
+    els.empty.hidden = st.vars.length > 0 || st.stack.length > 0;
+    // Com funções no programa, cada função em execução tem o seu quadro, como na pilha de
+    // chamadas: o da função chamada por último fica em cima, e o da main, embaixo.
+    const framed = current().order.length > 0;
+    const names = ['main', ...st.stack];
+    const boxes = new Map(names.map((fn, k) => {
+      const frame = el('section', framed ? 'frame' : 'frame bare');
+      if (k === names.length - 1 && names.length > 1) frame.classList.add('is-running');
+      const cells = el('div', 'frame-cells');
+      if (framed) {
+        const head = el('div', 'frame-head');
+        head.append(el('code', null, fn), el('span', null, fn === 'main' ? '' : 'em execução'));
+        head.title = `Variáveis de ${fn === 'main' ? 'main' : `${fn}: somem quando ela termina`}`;
+        frame.append(head);
+      }
+      frame.append(cells);
+      els.cells.prepend(frame);
+      return [fn, cells];
+    }));
+    for (const [fn, cells] of boxes) {
+      if (framed && !st.vars.some((v) => (v.fn || 'main') === fn)) cells.append(el('p', 'frame-empty', 'sem variáveis'));
+    }
 
     for (const v of st.vars) {
       const es = C.sizeOf(v.type);
@@ -769,7 +849,7 @@
         el('span', 'size', `${es * v.values.length} B`),
       );
       box.append(meta);
-      els.cells.append(box);
+      (boxes.get(v.fn || 'main') || boxes.get('main')).append(box);
     }
     applyPositions();
 
@@ -820,23 +900,28 @@
 
   const FLOW_GAP = 64; // mesmo espaço vertical entre fileiras do arranjo automático
 
-  /** Coloca as caixas arrastadas nas suas posições e empurra as demais para baixo delas. */
+  /**
+   * Coloca as caixas arrastadas nas suas posições e empurra as demais para baixo delas. Cada
+   * quadro de função é separado: uma variável só se move dentro do quadro dela.
+   */
   function applyPositions() {
-    let bottom = 0;
-    for (const box of els.cells.querySelectorAll('.var')) {
-      const pos = positions.get(box.dataset.name);
-      box.classList.toggle('is-pinned', !!pos);
-      if (!pos) continue;
-      box.style.left = pos.x + 'px';
-      box.style.top = pos.y + 'px';
-      bottom = Math.max(bottom, pos.y + box.offsetHeight);
+    for (const frame of els.cells.querySelectorAll('.frame-cells')) {
+      let bottom = 0;
+      for (const box of frame.querySelectorAll('.var')) {
+        const pos = positions.get(box.dataset.name);
+        box.classList.toggle('is-pinned', !!pos);
+        if (!pos) continue;
+        box.style.left = pos.x + 'px';
+        box.style.top = pos.y + 'px';
+        bottom = Math.max(bottom, pos.y + box.offsetHeight);
+      }
+      frame.style.paddingTop = bottom ? bottom + FLOW_GAP + 'px' : '';
     }
-    els.cells.style.paddingTop = bottom ? bottom + FLOW_GAP + 'px' : '';
   }
 
-  /** No primeiro arraste, fixa todas as caixas onde estão, para nenhuma pular de lugar. */
-  function pinAll() {
-    const boxes = [...els.cells.querySelectorAll('.var')];
+  /** No primeiro arraste num quadro, fixa as caixas dele onde estão, para nenhuma pular de lugar. */
+  function pinAll(frame) {
+    const boxes = [...frame.querySelectorAll('.var')];
     const spots = boxes.map((box) => ({ name: box.dataset.name, x: box.offsetLeft, y: box.offsetTop }));
     for (const { name, x, y } of spots) if (!positions.has(name)) positions.set(name, { x, y });
     applyPositions();
@@ -848,7 +933,7 @@
     const box = e.target.closest('.var');
     if (!box || e.button !== 0) return;
     e.preventDefault();
-    if (!positions.has(box.dataset.name)) pinAll();
+    if (!positions.has(box.dataset.name)) pinAll(box.parentElement);
     const pos = positions.get(box.dataset.name);
     drag = { box, pos, startX: e.clientX, startY: e.clientY, x0: pos.x, y0: pos.y };
     try {

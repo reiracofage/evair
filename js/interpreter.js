@@ -10,6 +10,8 @@
  *     comparações, casts, sizeof, & (endereço) e * (conteúdo)
  *   - saída: printf, puts e putchar; entrada: scanf
  *   - if, else if, else, while e for, com ou sem chaves, e blocos { } com escopo próprio
+ *   - funções do usuário: uma chamada a uma função que ainda não existe faz a página pedir a
+ *     função, escrita logo em seguida, acima da main (veja "funções")
  *     (a condição precisa ser um booleano: mais estrito que o C)
  *   - #include de math.h, string.h, stdlib.h e stdbool.h, que liberam as suas
  *     funções e constantes (bool, true e false só existem com a stdbool.h)
@@ -24,8 +26,9 @@
  *   ctl:  a pilha de blocos e ifs ainda abertos (veja "controle de fluxo")
  *   lines: quantas linhas já foram executadas
  *   code: os passos já digitados de um while ainda aberto, { st, line, indent }, para repeti-los
- *   dead: as variáveis de blocos que já terminaram, { name, addr, end }, para explicar
- *         ponteiros que sobraram. Os endereços delas não são reaproveitados.
+ *   dead: as variáveis de blocos e funções que já terminaram, { name, addr, end, fn? }, para
+ *         explicar ponteiros que sobraram. Os endereços delas não são reaproveitados.
+ *   funcs, pending, defs, order, stack: as funções do usuário (veja "funções")
  * runLine() nunca altera o estado recebido: devolve um novo estado, ou um erro.
  */
 (function (root) {
@@ -89,6 +92,12 @@
 
   /** Lançado quando o scanf precisa de mais entrada do que a já digitada. */
   class NeedInput {}
+  /** Lançado quando o programa chega ao fim do que já foi escrito de uma função: ele para ali. */
+  class Suspend {}
+  /** Lançado pelo return de uma função (ou pelo } do fim dela), com o valor devolvido. */
+  class Return {
+    constructor(value) { this.value = value; }
+  }
   const CONTROL = new Set(['do', 'switch', 'case', 'default', 'break', 'continue', 'goto']);
 
   const INT_T = { base: 'int', unsigned: false, ptr: 0 };
@@ -317,9 +326,9 @@
       if (this.accept('while')) return { k: 'while', c: this.parseCondition('while'), pos: t.pos };
       if (this.accept('for')) return this.parseFor(t);
       if (this.accept('return')) {
-        if (!this.is(';')) this.parseExpr();
+        const e = this.is(';') ? null : this.parseExpr();
         this.expect(';', "faltou o ';' no fim do return");
-        return { k: 'return', pos: t.pos };
+        return { k: 'return', e, pos: t.pos };
       }
       if (t.k === 'id' && CONTROL.has(t.v)) {
         throw new CError(`'${t.v}' ainda não é suportado: por enquanto, do controle de fluxo só há if, else, while e for`, t.pos);
@@ -336,6 +345,7 @@
       }
       const e = this.parseExpr();
       this.expect(';', "faltou o ';' no fim da instrução");
+      if (e.k === 'call') e.unused = true; // o valor devolvido é descartado
       return { k: 'expr', e };
     }
 
@@ -359,6 +369,7 @@
         init = this.parseDeclaration(); // já lê o ;
       } else if (!this.accept(';')) {
         init = { k: 'expr', e: this.parseValue() };
+        if (init.e.k === 'call') init.e.unused = true;
         this.expect(';', "faltou o ';' depois do início do for, como em for (i = 0; i < n; i++)");
       }
       if (this.is(';') || this.is(')')) {
@@ -367,11 +378,55 @@
       const c = this.parseExpr();
       this.expect(';', "faltou o ';' depois da condição do for, como em for (i = 0; i < n; i++)");
       const inc = this.is(')') ? null : this.parseExpr();
+      if (inc && inc.k === 'call') inc.unused = true;
       this.expect(')', "faltou fechar o for com ')'");
       for (const w of ['then', 'do']) {
         if (this.is(w)) throw new CError(`em C não se usa '${w}' aqui: depois do for vem direto a instrução ou {`, this.peek().pos);
       }
       return { k: 'for', init, c, inc, pos: t.pos };
+    }
+
+    /**
+     * O cabeçalho de uma função, como int soma(int a, int b) {, e o que vier depois do { na
+     * mesma linha. Devolve null se a linha não começa com um tipo.
+     */
+    parseHeader() {
+      if (!this.isTypeAt()) return null;
+      let ret = null; // void
+      if (this.accept('void')) {
+        if (this.is('*')) throw new CError('ponteiros para void ainda não são suportados', this.peek().pos);
+      } else {
+        ret = this.parseTypeName();
+      }
+      const name = this.peek();
+      if (name.k !== 'id' || KEYWORDS.has(name.v)) throw new CError('esperava o nome da função', name.pos);
+      this.next();
+      this.expect('(', `depois do nome vêm os parâmetros entre parênteses, como ${name.v}(int a, int b)`);
+      const params = [];
+      if (this.is('void') && this.peek(1).v === ')') this.next(); // f(void): nenhum parâmetro
+      while (!this.is(')')) {
+        const t = this.peek();
+        if (!this.isTypeAt()) throw new CError('cada parâmetro precisa de um tipo e um nome, como int a', t.pos);
+        if (t.v === 'void') throw new CError('um parâmetro não pode ser void', t.pos);
+        const type = this.parseTypeName();
+        const pn = this.peek();
+        if (pn.k !== 'id' || KEYWORDS.has(pn.v)) throw new CError('faltou o nome do parâmetro', pn.pos);
+        this.next();
+        let isArray = false;
+        if (this.accept('[')) {
+          if (!this.is(']')) this.parseExpr(); // o tamanho não importa: o parâmetro é um ponteiro
+          this.expect(']', "faltou fechar o [ com ']'");
+          type.ptr++;
+          isArray = true;
+        }
+        if (params.some((p) => p.name === pn.v)) throw new CError(`o parâmetro '${pn.v}' aparece duas vezes`, pn.pos);
+        params.push({ name: pn.v, type, isArray, pos: pn.pos });
+        if (!this.accept(',')) break;
+      }
+      this.expect(')', "faltou fechar a lista de parâmetros com ')'");
+      if (this.is(';')) throw new CError('aqui não precisa de protótipo: abra o corpo da função com {', this.peek().pos);
+      this.expect('{', 'abra o corpo da função com { no fim desta linha');
+      return { ret, name: name.v, params, pos: name.pos, body: this.parseProgram() };
     }
 
     /** else (x > 0) { ... }: o else não tem condição. Um else (x) = 1; continua valendo. */
@@ -430,7 +485,9 @@
           throw new CError(`'${nameTok.v}' é uma palavra reservada e não pode ser nome de variável`, nameTok.pos);
         }
         this.next();
-        if (this.is('(')) throw new CError('funções ainda não são suportadas', this.peek().pos);
+        if (this.is('(')) {
+          throw new CError('uma função nova começa por uma chamada: escreva antes a chamada a ela, como soma(1, 2);, e a página pede o cabeçalho', this.peek().pos);
+        }
         let isArray = false;
         let arrayLen = null;
         if (this.accept('[')) {
@@ -577,10 +634,8 @@
         } else if (this.is('(')) {
           if (e.k !== 'var') throw new CError('só dá para chamar funções pelo nome, como printf(...)', t.pos);
           const lib = FUNC_LIB[e.name];
-          if (!lib) {
-            throw new CError(`a função '${e.name}' ${NOT_YET.has(e.name) ? 'ainda ' : ''}não é suportada`, e.pos);
-          }
-          if (lib !== 'stdio.h' && !this.libs.includes(lib)) {
+          if (NOT_YET.has(e.name)) throw new CError(`a função '${e.name}' ainda não é suportada`, e.pos);
+          if (lib && lib !== 'stdio.h' && !this.libs.includes(lib)) {
             throw new CError(`a função '${e.name}' é da biblioteca ${lib}: ${includeHint(lib)}`, e.pos);
           }
           this.next();
@@ -590,7 +645,7 @@
             if (!this.accept(',')) break;
           }
           this.expect(')', "faltou fechar a chamada com ')'");
-          e = { k: 'call', name: e.name, args, pos: e.pos };
+          e = { k: 'call', name: e.name, args, pos: e.pos, user: !lib }; // sem biblioteca: é do usuário
         } else if (this.is('.') || this.is('->')) {
           throw new CError('structs ainda não são suportadas', t.pos);
         } else if (this.is('and') || this.is('or')) {
@@ -637,7 +692,10 @@
   const MAX_ARRAY = 64;
 
   function createState() {
-    return { vars: [], nextAddr: STACK_START, out: '', in: '', term: [], libs: [], rng: null, ctl: [], dead: [], lines: 0, code: [] };
+    return {
+      vars: [], nextAddr: STACK_START, out: '', in: '', term: [], libs: [], rng: null, ctl: [], dead: [], lines: 0, code: [],
+      funcs: {}, pending: null, defs: [], order: [], stack: [],
+    };
   }
 
   function cloneState(s) {
@@ -653,6 +711,12 @@
       dead: [...s.dead],
       lines: s.lines,
       code: [...s.code],
+      // as funções e a escrita delas não mudam depois de prontas: cada linha nova faz cópias novas
+      funcs: s.funcs,
+      pending: s.pending,
+      defs: s.defs,
+      order: s.order,
+      stack: [...s.stack],
     };
   }
 
@@ -720,16 +784,134 @@
 
   /** Quantos níveis de recuo, dentro do main, a linha deve ter. */
   function indentOf(state, line) {
+    if (!state.pending) return levelIn(state.ctl, line);
+    // escrevendo uma função: o recuo é dentro dela, e o cabeçalho não tem recuo
+    const d = state.defs[state.defs.length - 1];
+    return state.pending.need || !d ? 0 : levelIn(d.ctl, line);
+  }
+
+  function levelIn(ctl, line) {
     const s = line.trim();
-    let i = state.ctl.length - 1;
-    let f = state.ctl[i];
+    let i = ctl.length - 1;
+    let f = ctl[i];
     if (f && f.stage === 'after') {
       if (/^else\b/.test(s)) return f.indent;
-      while (i >= 0 && state.ctl[i].k !== 'block') i--; // sem else, os ifs terminaram
-      f = state.ctl[i];
+      while (i >= 0 && ctl[i].k !== 'block') i--; // sem else, os ifs terminaram
+      f = ctl[i];
     }
     if (!f) return 0;
     return s.startsWith(f.k === 'block' ? '}' : '{') ? f.indent : f.indent + 1;
+  }
+
+  // ---------------------------------------------------------------- funções
+
+  /*
+   * Uma função nasce de uma chamada. Quando uma linha chama uma função que não existe, ela vira a
+   * linha pendente (state.pending), e as linhas seguintes escrevem a função, acima da main.
+   * Cada uma delas entra nos passos da função, e a linha pendente roda de novo, desde o estado de
+   * antes dela: o programa vai até onde a função já foi escrita, e para ali (Suspend). Quando a
+   * função fecha com }, a linha pendente termina, e a main continua.
+   *
+   *   funcs:   nome -> { name, ret (null: void), params, head, end, code, done }
+   *            head e end: as linhas do cabeçalho e do }, code: os passos, como state.code
+   *   pending: { base, line, src, indent, inputs, need, call, traceLen }, enquanto há função sendo escrita
+   *            base: o estado antes da linha pendente; line e src: a linha
+   *            inputs: a entrada de cada linha do grupo, [{ owner, text }], para repetir a execução
+   *            need: a função chamada que ainda não tem cabeçalho; call: o que se sabe da chamada
+   *            traceLen: quantas visitas a última execução teve, para destacar só as novas
+   *   defs:    as funções sendo escritas, de fora para dentro: { name, ctl }, em que ctl é a pilha de
+   *            blocos da escrita, que só confere a sintaxe e os nomes (nada roda nela)
+   *   order:   os nomes das funções, na ordem do arquivo: uma função nova fica logo acima de quem a chamou
+   *   stack:   as chamadas em andamento, para a tela separar as variáveis de cada função
+   * Recursão não é permitida.
+   */
+
+  const countArgs = (k) => (k === 0 ? 'nenhum argumento' : k === 1 ? '1 argumento' : `${k} argumentos`);
+
+  function checkArgs(f, n) {
+    if (f.params.length !== n.args.length) {
+      throw new CError(`${f.name} recebe ${countArgs(f.params.length)}, mas foram passados ${n.args.length}`, n.pos);
+    }
+    if (!f.ret && !n.unused) throw new CError(`a função ${f.name} é void: ela não devolve um valor para usar aqui`, n.pos);
+  }
+
+  /**
+   * Confere as chamadas a funções do usuário numa linha, sem executar. Devolve a chamada a uma
+   * função que ainda não existe, { node, used }, ou null. Duas funções novas numa linha dão erro.
+   * ctx: { fn: a função sendo escrita, writing: as que estão sendo escritas, vars: nomes de variáveis }
+   */
+  function scanCalls(stmts, funcs, ctx) {
+    const unknown = [];
+    const walk = (n) => {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) {
+        n.forEach(walk);
+        return;
+      }
+      if (n.k === 'call' && n.user) {
+        const { name } = n;
+        if (ctx.vars.has(name)) throw new CError(`'${name}' é uma variável, não uma função`, n.pos);
+        if (name === 'main') throw new CError('a main não pode ser chamada pelo programa', n.pos);
+        if (name === ctx.fn) throw new CError(`a função ${name} chamaria a si mesma: recursão ainda não é permitida`, n.pos);
+        if (ctx.writing.includes(name)) {
+          throw new CError(`recursão ainda não é permitida: ${name} ainda está sendo escrita, e esta chamada voltaria para ela`, n.pos);
+        }
+        if (funcs[name]) {
+          checkArgs(funcs[name], n);
+        } else {
+          let u = unknown.find((c) => c.node.name === name);
+          if (!u) unknown.push((u = { node: n, used: false }));
+          u.used = u.used || !n.unused;
+        }
+      }
+      Object.values(n).forEach(walk);
+    };
+    walk(stmts);
+    if (unknown.length > 1) {
+      const [a, b] = unknown.map((u) => u.node);
+      throw new CError(`esta linha chama duas funções que ainda não existem (${a.name} e ${b.name}): chame uma de cada vez`, b.pos);
+    }
+    return unknown[0] || null;
+  }
+
+  /** O que se sabe da chamada a uma função nova, para conferir e sugerir o cabeçalho. */
+  function callInfo(found, ex, bool) {
+    const n = found.node;
+    const types = ex.waits && ex.callTo === n.name ? ex.waitArgs : null;
+    const taken = new Set();
+    const params = n.args.map((a, i) => {
+      const v = a.k === 'var' && ex.s.vars.findLast((x) => x.name === a.name);
+      let name = a.k === 'var' ? a.name : a.k === 'unary' && a.op === '&' && a.e.k === 'var' ? `p${a.e.name}` : null;
+      for (let k = 0; !name || taken.has(name); k++) name = 'abcdefgh'[k % 8] + (k >= 8 ? Math.floor(k / 8) : '');
+      taken.add(name);
+      const t = types ? types[i] : INT_T;
+      const base = (t.unsigned ? 'unsigned ' : '') + t.base;
+      return v && v.isArray ? `${base} ${'*'.repeat(t.ptr - 1)}${name}[]` : `${base} ${'*'.repeat(t.ptr)}${name}`;
+    });
+    const ret = bool ? 'bool' : found.used ? 'int' : 'void';
+    return { name: n.name, argc: n.args.length, used: found.used, bool, hint: `${ret} ${n.name}(${params.join(', ')}) {` };
+  }
+
+  function checkHeader(h, call) {
+    if (h.name !== call.name) {
+      throw new CError(`a chamada pede a função ${call.name}: escreva o cabeçalho dela, como ${call.hint}`, h.pos);
+    }
+    if (h.params.length !== call.argc) {
+      const has = h.params.length === 1 ? '1 parâmetro' : `${h.params.length} parâmetros`;
+      throw new CError(`${call.name} é chamada com ${countArgs(call.argc)}, mas o cabeçalho tem ${has}`, h.pos);
+    }
+    if (!h.ret && call.used) throw new CError(`a chamada usa o valor devolvido por ${call.name}: ela não pode ser void`, 0);
+    if (call.bool && !(h.ret && h.ret.base === 'bool' && !h.ret.ptr)) {
+      throw new CError(`${call.name} é usada como condição: ela precisa devolver bool`, 0);
+    }
+  }
+
+  /** Para a tela: { fn, need, hint, caller } enquanto uma função é escrita, ou null. */
+  function writing(state) {
+    const p = state.pending;
+    if (!p) return null;
+    const d = state.defs[state.defs.length - 1];
+    return { fn: d ? d.name : null, need: p.need, hint: p.call ? p.call.hint : null, caller: d ? d.name : 'main', depth: d ? d.ctl.length : 0 };
   }
 
   // ---------------------------------------------------------------- execução
@@ -740,14 +922,30 @@
   const MAX_VISITS = 5000;
 
   class Exec {
-    constructor(state, input = '', owner = state.lines) {
+    /**
+     * prior: a entrada das linhas anteriores do grupo, [{ owner, text }], quando a linha que
+     * chamou uma função é executada de novo enquanto a função é escrita.
+     */
+    constructor(state, input = '', owner = state.lines, prior = []) {
       this.s = state;
       this.printed = '';
       // Entrada digitada para esta linha, uma linha do terminal por vez: cada uma só vai para
       // o buffer, e aparece no terminal, quando o scanf precisa dela. O que não for lido é descartado.
-      this.queue = input.match(/[^\n]*\n|[^\n]+$/g) || [];
+      // Cada pedaço lembra a linha (owner) que o recebeu e a posição dele entre os dela (idx).
+      this.queue = [];
+      for (const { owner: from, text } of [...prior, { owner, text: input }]) {
+        let idx = this.queue.filter((q) => q.owner === from).length;
+        for (const s of text.match(/[^\n]*\n|[^\n]+$/g) || []) this.queue.push({ s, owner: from, idx: idx++ });
+      }
       this.fed = []; // o que já saiu da fila
       this.owner = owner; // a linha digitada; as visitas podem ser a linhas anteriores
+      this.code = state.code; // os passos em execução: os da main ou os de uma função
+      this.fn = null; // a função em execução; null é a main
+      this.frameFrom = 0; // onde começam, em vars, as variáveis da função em execução
+      this.ctlFrom = 0; // e, em ctl, os blocos dela
+      this.calls = []; // as chamadas em andamento
+      this.boolCalls = new Set(); // funções ainda não escritas usadas como condição
+      this.waitArgs = null; // os tipos dos argumentos da chamada que espera uma função nova
       this.trace = [];
       this.line = null; // a linha em visita
       this.back = null; // o while cujo corpo acabou de terminar
@@ -768,8 +966,17 @@
      */
     run(stmts, line, indent) {
       const { code } = this.s;
-      let pc = code.length;
+      this.code = code;
+      const pc = code.length;
       for (const st of stmts) code.push({ st, line, indent });
+      this.runCode(pc);
+      if (!this.trace.some((v) => v.line === line) && this.line !== line) this.visit(line); // só um comentário
+      this.endVisit(true);
+    }
+
+    /** Anda por this.code a partir de pc, até o fim. */
+    runCode(pc) {
+      const { code } = this;
       while (pc < code.length) {
         const at = code[pc];
         if (at.st.k !== 'else') this.closeIfs();
@@ -780,16 +987,14 @@
         }
         pc = this.loop(pc);
       }
-      if (!this.trace.some((v) => v.line === line) && this.line !== line) this.visit(line); // só um comentário
-      this.endVisit(true);
     }
 
     /** Se o corpo de um while terminou, testa a condição de novo. Devolve o próximo pc. */
     loop(pc) {
       while (this.back) {
         const f = this.back;
-        const { st, line } = this.s.code[f.pc];
-        this.visit(line, f);
+        const { st, line } = this.code[f.pc];
+        this.visit(line, true);
         this.back = null;
         this.ran++;
         this.testing = f.lap; // o passo do for ainda é da volta que terminou
@@ -801,7 +1006,7 @@
         if (cond) {
           if (f.lap >= MAX_LAPS) {
             this.testing = 0; // a mensagem já diz quantas voltas foram
-            throw new CError(`o laço passou do limite de ${MAX_LAPS} voltas. ${this.s.code[f.pc + 1].st.k === 'empty'
+            throw new CError(`o laço passou do limite de ${MAX_LAPS} voltas. ${this.code[f.pc + 1].st.k === 'empty'
               ? `O ; logo depois da condição do ${f.word} é o corpo dele: um laço que não faz nada`
               : 'Se ele deveria parar antes, confira se algo dentro dele faz a condição ficar falsa'}`, st.pos);
           }
@@ -812,7 +1017,7 @@
         this.laps = f.lap;
         if (f.word === 'for') this.endScope(f.from);
         // o programa já saiu do laço: está no fim dele ou, se ele só tem uma linha, na próxima
-        const end = this.s.code[pc - 1].line;
+        const end = this.code[pc - 1].line;
         this.at = end === line ? line + 1 : end;
         this.complete();
       }
@@ -821,10 +1026,10 @@
 
     /**
      * Começa a visita a uma linha: um passo da linha do tempo. Continuar na mesma linha não
-     * começa outra, a não ser que um laço (f) esteja voltando para ela.
+     * começa outra, a não ser que um laço ou o fim de uma chamada volte para ela (again).
      */
-    visit(line, f = null) {
-      if (this.line === line && !f) return;
+    visit(line, again = false) {
+      if (this.line === line && !again) return;
       if (this.line !== null) this.endVisit();
       if (this.trace.length >= MAX_VISITS) {
         this.line = null;
@@ -844,16 +1049,23 @@
       this.consts = []; // onde estão, na linha, as constantes atribuídas a variáveis
       this.typedAt = this.fed.length; // a entrada lida nesta visita começa aqui
       this.termFrom = this.s.term.length;
+      this.callTo = null; // a função que esta visita chama
+      this.waits = false; // a função chamada ainda não foi escrita: o programa para aqui
+      this.calledBy = null; // no cabeçalho de uma função: quem a chamou
+      this.ret = null; // no return: o valor devolvido, e para quem
+      this.backTo = null;
     }
 
     /** Guarda a visita atual em trace, com a memória como ela ficou. */
     endVisit(isLast = false) {
       let { s: state } = this;
       if (!isLast) state = cloneState({ ...state, code: [] }); // a visita não precisa do código
+      // a entrada lida aqui pode ter sido digitada numa linha anterior do grupo: a visita é dela
+      const fed = this.fed.slice(this.typedAt);
       this.trace.push({
         line: this.line,
         at: this.at === null ? this.line : this.at,
-        owner: this.owner,
+        owner: fed.length ? fed[0].owner : this.owner,
         state,
         created: [...this.created],
         changed: [...this.changed],
@@ -864,9 +1076,14 @@
         elseRan: this.hasElse && this.ran > 0,
         ended: this.ended,
         consts: this.consts,
-        typed: this.fed.slice(this.typedAt),
-        typedAt: this.typedAt,
+        typed: fed.map((q) => q.s),
+        typedAt: fed.length ? fed[0].idx : 0,
         termFrom: this.termFrom,
+        calls: this.callTo,
+        waits: this.waits,
+        calledBy: this.calledBy,
+        ret: this.ret,
+        backTo: this.backTo,
       });
     }
 
@@ -893,6 +1110,63 @@
         this.s.dead.push({ name: v.name, addr: v.addr, end: v.addr + sizeOf(v.type) * v.values.length });
         this.ended.push(v.name);
       }
+    }
+
+    /**
+     * Chama uma função do usuário: avalia os argumentos, cria as variáveis dela num quadro novo,
+     * acima das de quem chamou, e executa os passos dela. Se ela ainda não foi escrita, ou não
+     * terminou de ser, o programa para aqui (Suspend) até a próxima linha digitada.
+     */
+    callUser(n) {
+      const f = this.s.funcs[n.name];
+      const caller = this.fn || 'main';
+      if (n.name === 'main' || n.name === this.fn || this.calls.includes(n.name)) {
+        throw new CError(`recursão ainda não é permitida: ${n.name} já está em execução`, n.pos);
+      }
+      const args = n.args.map((a) => this.eval(a));
+      this.callTo = n.name;
+      if (!f) {
+        this.waits = true;
+        this.waitArgs = args.map((r) => r.t);
+        throw new Suspend();
+      }
+      checkArgs(f, n);
+      const values = f.params.map((p, i) => this.coerce(args[i], p.type, `o parâmetro ${p.name} de ${n.name}`, n.args[i].pos));
+      const saved = { code: this.code, fn: this.fn, frameFrom: this.frameFrom, ctlFrom: this.ctlFrom };
+      const line = this.line;
+      const { ctl, vars } = this.s;
+      const from = vars.length;
+      const depth = ctl.length;
+      this.visit(f.head, true);
+      this.calledBy = caller;
+      this.calls.push(n.name);
+      this.s.stack.push(n.name);
+      ctl.push({ k: 'block', run: true, from, names: [], indent: 0, fn: n.name, call: true });
+      Object.assign(this, { code: f.code, fn: n.name, frameFrom: from, ctlFrom: depth });
+      f.params.forEach((p, i) => {
+        this.declare({ name: p.name, type: p.type, isArray: false, arrayLen: null, init: null, pos: p.pos }).values[0] = values[i];
+      });
+      let r;
+      try {
+        this.runCode(0);
+        throw new Suspend(); // os passos acabaram antes do } da função: ela ainda está sendo escrita
+      } catch (e) {
+        if (!(e instanceof Return)) throw e;
+        r = e.value;
+      }
+      this.ret = r;
+      this.backTo = caller;
+      Object.assign(this, saved);
+      this.calls.pop();
+      this.back = null;
+      // de volta a quem chamou: o quadro da função some
+      this.visit(line, true);
+      this.s.stack.pop();
+      ctl.length = depth;
+      for (const v of vars.splice(from)) {
+        this.s.dead.push({ name: v.name, addr: v.addr, end: v.addr + sizeOf(v.type) * v.values.length, fn: n.name });
+      }
+      return r || { v: 0, t: INT_T };
     }
 
     /** Não veio um else: os ifs que podiam ter um terminaram. */
@@ -922,6 +1196,12 @@
       if (st.k === 'close') {
         if (!f) throw new CError("este } não fecha nenhum bloco: o } do main já está na última linha", st.pos);
         if (f.k !== 'block') throw new CError(`faltou a instrução do ${owner} antes do }`, st.pos);
+        if (f.call) {
+          // o } do fim de uma função: ela termina sem return
+          const fn = this.s.funcs[f.fn];
+          if (fn.ret) throw new CError(`a função ${f.fn} chegou ao fim sem return: ela precisa devolver um ${typeName(fn.ret)}`, st.pos);
+          throw new Return(null);
+        }
         ctl.pop();
         this.endScope(f.from);
         this.complete();
@@ -965,6 +1245,11 @@
       if (st.k === 'decl' && f && f.k !== 'block') {
         throw new CError(`uma declaração não pode ser a instrução do ${owner}: coloque-a entre { }`, st.decls[0].pos);
       }
+      if (st.k === 'return' && this.fn) {
+        this.doReturn(st, run); // se executado, termina a chamada
+        this.complete();
+        return;
+      }
       if (!run) this.checkNames(st);
       else if (st.k === 'return' && ctl.length) {
         throw new CError('o return dentro de um bloco, if ou laço ainda não é suportado: ele terminaria o programa aqui', st.pos);
@@ -973,6 +1258,18 @@
         this.exec(st);
       }
       this.complete();
+    }
+
+    /** return numa função: confere o valor e, se for executado, termina a chamada. */
+    doReturn(st, run) {
+      const f = this.s.funcs[this.fn];
+      if (st.e && !f.ret) throw new CError(`a função ${this.fn} é void: o return dela não leva valor`, st.e.pos);
+      if (!st.e && f.ret) throw new CError(`a função ${this.fn} devolve ${typeName(f.ret)}: escreva o valor, como return x;`, st.pos);
+      if (!run) {
+        this.checkNames(st.e);
+        return;
+      }
+      throw new Return(st.e && { v: this.coerce(this.eval(st.e), f.ret, `o valor devolvido por ${this.fn}`, st.e.pos), t: f.ret });
     }
 
     /**
@@ -1001,18 +1298,24 @@
         this.checkBool(n.e, word);
         return;
       }
+      if (n.k === 'call' && n.user && !this.s.funcs[n.name]) {
+        this.boolCalls.add(n.name); // o cabeçalho dela, ainda não escrito, vai precisar devolver bool
+        return;
+      }
       const t = this.typeOf(n);
       if (n.isBool || (t && t.base === 'bool' && !t.ptr)) return;
       const example = n.k === 'var' ? `${n.name} != ${t && t.ptr ? 'NULL' : 0}` : 'x > 0';
-      const what = n.k === 'var' && t ? `, e ${n.name} é ${typeName(t)}` : '';
+      let what = n.k === 'var' && t ? `, e ${n.name} é ${typeName(t)}` : '';
+      if (n.k === 'call' && n.user) what = `, e ${n.name} devolve ${t ? typeName(t) : 'void'}`;
       throw new CError(`a condição do ${word} precisa ser um booleano${what}: use uma variável bool ou uma comparação, como ${example}`, n.pos);
     }
 
     /** O tipo de uma expressão que designa memória (ou de um cast), sem executar; null nas outras. */
     typeOf(n) {
       if (n.k === 'cast') return n.type;
+      if (n.k === 'call') return n.user && this.s.funcs[n.name] ? this.s.funcs[n.name].ret : null;
       if (n.k === 'var') {
-        const all = [...this.s.vars, ...this.s.ctl.flatMap((f) => f.names || [])];
+        const all = [...this.scope(), ...this.s.ctl.slice(this.ctlFrom).flatMap((f) => f.names || [])];
         const v = all.findLast((v) => v.name === n.name);
         return v ? (v.isArray ? pointerTo(v.type) : v.type) : null;
       }
@@ -1063,8 +1366,8 @@
           this.checkNames(d.init);
         }
       } else if (n.k === 'var') {
-        const skipped = this.s.ctl.some((f) => f.names && f.names.some((v) => v.name === n.name));
-        if (skipped || n.name === 'NULL' || this.s.vars.some((v) => v.name === n.name)) return;
+        const skipped = this.s.ctl.slice(this.ctlFrom).some((f) => f.names && f.names.some((v) => v.name === n.name));
+        if (skipped || n.name === 'NULL' || this.scope().some((v) => v.name === n.name)) return;
         const k = CONSTS[n.name];
         if (!k) this.find(n.name, n.pos); // dá o erro de variável não declarada
         else if (!this.s.libs.includes(k.lib)) throw new CError(`${n.name} é da biblioteca ${k.lib}: ${includeHint(k.lib)}`, n.pos);
@@ -1073,10 +1376,21 @@
       }
     }
 
+    /** As variáveis visíveis: as da função em execução (ou da main). */
+    scope() {
+      return this.frameFrom ? this.s.vars.slice(this.frameFrom) : this.s.vars;
+    }
+
     find(name, pos) {
-      const v = this.s.vars.findLast((v) => v.name === name); // a do bloco mais de dentro
-      if (!v) throw new CError(`a variável '${name}' não foi declarada`, pos);
-      return v;
+      const v = this.scope().findLast((v) => v.name === name); // a do bloco mais de dentro
+      if (v) return v;
+      // existe, mas em outra função: a main, ou quem chamou esta
+      const other = this.s.vars.findLast((x) => x.name === name);
+      const owner = other ? other.fn || 'main' : this.s.foreign && this.s.foreign[name];
+      if (owner && owner !== (this.fn || 'main')) {
+        throw new CError(`a variável '${name}' é ${owner === 'main' ? 'da main' : `da função ${owner}`}, e não existe dentro de ${this.fn || 'main'}: cada função só enxerga as próprias variáveis. Para usar o valor, passe-o como parâmetro`, pos);
+      }
+      throw new CError(`a variável '${name}' não foi declarada`, pos);
     }
 
     read(cell, pos) {
@@ -1088,24 +1402,28 @@
     }
 
     assignCell(cell, r, pos) {
-      const target = cell.v.type;
+      cell.v.values[cell.idx] = this.coerce(r, cell.v.type, cellName(cell), pos);
+      this.changed.add(cellId(cell));
+    }
+
+    /** O valor r convertido para o tipo target, ou um erro se não couber nele. what: quem recebe. */
+    coerce(r, target, what, pos) {
       if (isPtr(target)) {
         if (isPtr(r.t)) {
           if (!sameType(r.t, target)) {
-            throw new CError(`tipos incompatíveis: ${cellName(cell)} é ${typeName(target)}, mas o valor é ${typeName(r.t)}`, pos);
+            throw new CError(`tipos incompatíveis: ${what} é ${typeName(target)}, mas o valor é ${typeName(r.t)}`, pos);
           }
         } else if (r.v !== 0 || isFloatT(r.t)) {
-          throw new CError(`${cellName(cell)} é um ponteiro: ele guarda endereços, como &variavel`, pos);
+          throw new CError(`${what} é um ponteiro: ele guarda endereços, como &variavel`, pos);
         }
       } else if (isPtr(r.t)) {
-        throw new CError(`${cellName(cell)} é ${typeName(target)} e não guarda endereços (${typeName(r.t)}). Faltou um * ?`, pos);
+        throw new CError(`${what} é ${typeName(target)} e não guarda endereços (${typeName(r.t)}). Faltou um * ?`, pos);
       } else if (target.base === 'bool' && r.v !== 0 && r.v !== 1) {
         // Em C, qualquer valor diferente de zero viraria true; aqui o bool é estrito.
         const shown = isFloatT(r.t) ? formatFloat(r.v, r.t.base) : String(r.v);
-        throw new CError(`${cellName(cell)} é bool: só aceita true, false, 0 ou 1 (recebeu ${shown})`, pos);
+        throw new CError(`${what} é bool: só aceita true, false, 0 ou 1 (recebeu ${shown})`, pos);
       }
-      cell.v.values[cell.idx] = convert(r.v, target);
-      this.changed.add(cellId(cell));
+      return convert(r.v, target);
     }
 
     exec(stmt) {
@@ -1138,15 +1456,17 @@
 
       const es = sizeOf(d.type);
       const addr = Math.ceil(this.s.nextAddr / es) * es; // alinhamento
-      const hidden = this.s.vars.filter((v) => v.name === d.name).length;
-      const id = hidden ? `${d.name}#${hidden + 1}` : d.name;
+      const hidden = this.scope().filter((v) => v.name === d.name).length;
+      // na tela, a variável de uma função leva o nome dela: soma.x
+      const id = (this.fn ? `${this.fn}.` : '') + (hidden ? `${d.name}#${hidden + 1}` : d.name);
       const v = { name: d.name, id, type: d.type, isArray: d.isArray, addr, values: new Array(len).fill(undefined) };
+      if (this.fn) v.fn = this.fn;
       this.s.vars.push(v);
       this.s.nextAddr = addr + es * len;
       this.created.add(id);
 
       const init = d.init;
-      if (!init) return;
+      if (!init) return v;
       if (d.isArray) {
         if (init.k === 'list') {
           if (init.items.length > len) throw new CError(`valores demais para ${d.name}[${len}]`, init.pos);
@@ -1173,6 +1493,7 @@
         }
         this.assignCell({ v, idx: 0 }, this.eval(e), d.pos);
       }
+      return v;
     }
 
     /** Resolve uma expressão que designa uma posição de memória. */
@@ -1210,7 +1531,8 @@
       const c = cellAt(this.s, addr);
       const dead = !c && this.s.dead.find((v) => addr >= v.addr && addr < v.end);
       if (dead) {
-        throw new CError(`o endereço ${hex(addr)} era da variável '${dead.name}', que deixou de existir no fim do bloco dela`, pos);
+        const when = dead.fn ? `quando a função ${dead.fn} terminou` : 'no fim do bloco dela';
+        throw new CError(`o endereço ${hex(addr)} era da variável '${dead.name}', que deixou de existir ${when}`, pos);
       }
       if (!c) throw new CError(`o endereço ${hex(addr)} não pertence a nenhuma variável`, pos);
       const want = pointee(ptrType);
@@ -1228,9 +1550,9 @@
         case 'str':
           throw new CError('texto entre aspas só serve para inicializar arrays de char (char nome[] = "Ana";) ou como argumento de funções como printf e strcpy', n.pos);
         case 'var': {
-          if (n.name === 'NULL' && !this.s.vars.some((v) => v.name === 'NULL')) return { v: 0, t: INT_T };
+          if (n.name === 'NULL' && !this.scope().some((v) => v.name === 'NULL')) return { v: 0, t: INT_T };
           const k = CONSTS[n.name];
-          if (k && !this.s.vars.some((v) => v.name === n.name)) {
+          if (k && !this.scope().some((v) => v.name === n.name)) {
             if (!this.s.libs.includes(k.lib)) throw new CError(`${n.name} é da biblioteca ${k.lib}: ${includeHint(k.lib)}`, n.pos);
             return { v: k.v, t: k.t };
           }
@@ -1289,7 +1611,9 @@
             return { v: sizeOf(v.type) * v.values.length, t: SIZE_T };
           }
           // sizeof não executa a expressão: avalia numa cópia descartável
-          const r = new Exec(cloneState(this.s)).eval(n.e);
+          const copy = new Exec(cloneState(this.s));
+          Object.assign(copy, { fn: this.fn, frameFrom: this.frameFrom, ctlFrom: this.ctlFrom, calls: [...this.calls] });
+          const r = copy.eval(n.e);
           return { v: sizeOf(r.t), t: SIZE_T };
         }
         case 'call':
@@ -1335,6 +1659,7 @@
     }
 
     call(n) {
+      if (n.user) return this.callUser(n);
       const lib = FUNC_LIB[n.name];
       if (lib === 'math.h') return this.callMath(n);
       if (lib === 'string.h') return this.callString(n);
@@ -1609,10 +1934,10 @@
     /** A próxima linha digitada pelo usuário, já mostrada no terminal. */
     nextTyped() {
       if (!this.queue.length) throw new NeedInput();
-      const text = this.queue.shift();
-      this.fed.push(text);
-      this.s.term.push({ k: 'in', s: text });
-      return text;
+      const q = this.queue.shift();
+      this.fed.push(q);
+      this.s.term.push({ k: 'in', s: q.s });
+      return q.s;
     }
 
     /** Avalia um argumento do scanf, que precisa ser um endereço. */
@@ -1997,6 +2322,7 @@
     const trimmed = line.trim();
     if (!trimmed) return { ok: true, state, created: [], changed: [], printed: '', ignored: true };
     if (trimmed.startsWith('#')) return include(state, line);
+    if (state.pending) return runDefLine(state, line, input);
     if (IGNORED.some((r) => r.test(trimmed)) || (trimmed === '}' && !state.ctl.length)) {
       const next = cloneState(state);
       next.lines++;
@@ -2007,26 +2333,42 @@
     next.lines++;
     if (!next.ctl.some((f) => f.k === 'while')) next.code = []; // sem laço aberto, nada volta atrás
     const ex = new Exec(next, input, state.lines);
-    try {
-      const stmts = new Parser(line, state.libs).parseProgram();
-      const indent = indentOf(state, line);
-      ex.run(stmts, state.lines, indent);
+    let found = null; // a chamada a uma função que ainda não existe
+    let indent = 0;
+    const success = () => {
       const { trace } = ex;
       const own = trace.find((v) => v.line === state.lines);
       const all = (key) => [...new Set(trace.flatMap((v) => v[key]))];
-      return {
-        ...own,
-        ok: true,
-        state: next,
-        created: all('created'),
-        changed: all('changed'),
-        printed: ex.printed,
-        ignored: stmts.length > 0 && stmts.every((s) => s.k === 'return') && !own.skipped,
+      return { ...own, ok: true, state: next, created: all('created'), changed: all('changed'), printed: ex.printed, indent, trace, input: ownInput(ex) };
+    };
+    /** A linha chama uma função nova: ela fica pendente, e as próximas linhas escrevem a função. */
+    const pend = () => {
+      next.pending = {
+        base: state,
+        line: state.lines,
+        src: line,
         indent,
-        trace,
-        input: ex.fed.join(''),
+        inputs: [{ owner: state.lines, text: ownInput(ex) }],
+        need: found.node.name,
+        call: callInfo(found, ex, ex.boolCalls.has(found.node.name)),
+        traceLen: ex.trace.length,
       };
+      return { ...success(), group: state.lines };
+    };
+    try {
+      const stmts = new Parser(line, state.libs).parseProgram();
+      found = scanCalls(stmts, state.funcs, { fn: null, writing: [], vars: new Set(state.vars.map((v) => v.name)) });
+      indent = indentOf(state, line);
+      ex.run(stmts, state.lines, indent);
+      if (found) return pend(); // a chamada foi pulada, mas a função precisa existir
+      const res = success();
+      res.ignored = stmts.length > 0 && stmts.every((s) => s.k === 'return') && !res.skipped;
+      return res;
     } catch (e) {
+      if (e instanceof Suspend && found) {
+        ex.endVisit(true);
+        return pend();
+      }
       const where = { line: ex.line === null ? state.lines : ex.line };
       // na condição, o laço em teste já saiu da pilha: a volta é a dele, e não a do laço de fora
       const loop = next.ctl.findLast((f) => f.k === 'while');
@@ -2039,6 +2381,120 @@
       }
       throw e;
     }
+  }
+
+  /** A entrada que a linha digitada leu (sem a das linhas anteriores do grupo). */
+  const ownInput = (ex) => ex.fed.filter((q) => q.owner === ex.owner).map((q) => q.s).join('');
+
+  /**
+   * Uma linha digitada enquanto uma função é escrita: o cabeçalho dela, ou uma linha do corpo.
+   * A linha entra nos passos da função, conferida sem executar, e a linha pendente roda de novo.
+   */
+  function runDefLine(state, line, input) {
+    const p = state.pending;
+    const at = state.lines;
+    const funcs = { ...state.funcs };
+    const defs = state.defs.map((d) => ({ ...d, ctl: d.ctl.map((f) => (f.names ? { ...f, names: [...f.names] } : { ...f })) }));
+    let { order } = state;
+    let { need, call } = p;
+    let name;
+    let indent = 0;
+    const lead = line.length - line.trimStart().length;
+    try {
+      const parser = new Parser(line, state.libs);
+      let stmts;
+      if (need) {
+        const h = parser.parseHeader();
+        if (!h) throw new CError(`escreva agora o cabeçalho da função ${need}, como ${call.hint}`, lead);
+        checkHeader(h, call);
+        // a função nova fica logo acima de quem a chamou: a main, ou a função sendo escrita
+        const caller = defs.length ? defs[defs.length - 1].name : null;
+        order = [...order];
+        order.splice(caller ? order.indexOf(caller) : order.length, 0, h.name);
+        funcs[h.name] = { name: h.name, ret: h.ret, params: h.params, head: at, end: null, code: [], done: false };
+        const names = h.params.map((x) => ({ name: x.name, type: x.type, isArray: false }));
+        defs.push({ name: h.name, ctl: [{ k: 'block', run: false, from: 0, names, indent: 0 }] });
+        need = null;
+        call = null;
+        name = h.name;
+        stmts = h.body;
+      } else {
+        name = defs[defs.length - 1].name;
+        indent = indentOf(state, line);
+        stmts = parser.parseProgram();
+      }
+      const d = defs[defs.length - 1];
+      const f = (funcs[name] = { ...funcs[name], code: [...funcs[name].code] });
+      // confere sem executar, com as variáveis que a função enxerga
+      const names = new Set(d.ctl.flatMap((x) => x.names || []).map((v) => v.name));
+      const found = scanCalls(stmts, funcs, { fn: name, writing: defs.map((x) => x.name), vars: names });
+      const foreign = {};
+      for (const v of p.base.vars) foreign[v.name] = 'main';
+      for (const x of defs.slice(0, -1)) for (const v of x.ctl.flatMap((fr) => fr.names || [])) foreign[v.name] = x.name;
+      const check = new Exec({ ...createState(), libs: state.libs, funcs, ctl: d.ctl, foreign });
+      check.fn = name;
+      check.visit(at);
+      for (const st of stmts) {
+        if (!d.ctl.length) throw new CError(`a função ${name} já terminou: continue na próxima linha`, lead);
+        if (st.k !== 'else') check.closeIfs();
+        check.step(st, indent, 0);
+      }
+      f.code.push(...stmts.map((st) => ({ st, line: at, indent })));
+      if (!d.ctl.length) {
+        Object.assign(f, { done: true, end: at });
+        defs.pop();
+      }
+      if (found) {
+        need = found.node.name;
+        call = { found, bool: check.boolCalls.has(need) };
+      }
+    } catch (e) {
+      if (e instanceof CError) return { ok: false, error: e.message, col: e.col, line: at };
+      throw e;
+    }
+
+    // a linha pendente roda de novo, desde o começo, com a função como está agora
+    const base = cloneState(p.base);
+    Object.assign(base, { funcs, libs: [...state.libs] });
+    if (!base.ctl.some((f) => f.k === 'while')) base.code = [];
+    const ex = new Exec(base, input, at, p.inputs);
+    const finish = () => {
+      const next = ex.s;
+      Object.assign(next, { funcs, defs, order, lines: at + 1 });
+      if (call && call.found) call = callInfo(call.found, ex, call.bool);
+      const open = defs.length > 0 || need;
+      const inputs = [...p.inputs, { owner: at, text: ownInput(ex) }];
+      next.pending = open ? { ...p, need, call, inputs, traceLen: ex.trace.length } : null;
+      return next;
+    };
+    try {
+      ex.run(new Parser(p.src, p.base.libs).parseProgram(), p.line, p.indent);
+    } catch (e) {
+      if (e instanceof Suspend) {
+        ex.endVisit(true);
+      } else if (e instanceof NeedInput) {
+        ex.endVisit(true);
+        const state2 = finish();
+        state2.pending = state.pending; // só para mostrar: a linha roda de novo com a entrada
+        return { ok: false, needInput: true, state: state2, trace: ex.trace, group: p.line, fn: name, line: ex.line === null ? at : ex.line };
+      } else if (e instanceof CError) {
+        const where = { line: ex.line === null ? at : ex.line };
+        const loop = ex.s.ctl.findLast((f) => f.k === 'while');
+        const lap = ex.testing === null ? loop && loop.lap : ex.testing;
+        if (where.line !== at && lap) where.lap = lap;
+        return { ok: false, error: e.message, col: e.col, ...where };
+      } else {
+        throw e;
+      }
+    }
+    const next = finish();
+    // as visitas novas: as anteriores são as mesmas da execução de antes, que já foram mostradas
+    const fresh = ex.trace.slice(p.traceLen);
+    const all = (key) => [...new Set(fresh.flatMap((v) => v[key]))];
+    return {
+      ok: true, state: next, created: all('created'), changed: all('changed'), printed: '', indent, trace: ex.trace,
+      input: ownInput(ex), group: p.line, fn: name,
+    };
   }
 
   /** Linha com #: só #include de uma das bibliotecas permitidas. Sucesso traz included: 'math.h'. */
@@ -2123,7 +2579,7 @@
     return { text: String(v) };
   }
 
-  const api = { createState, runLine, indentOf, isConstant, formatValue, cellAt, typeName, sizeOf, hex };
+  const api = { createState, runLine, indentOf, writing, isConstant, formatValue, cellAt, typeName, sizeOf, hex };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CMem = api;
 })(typeof window !== 'undefined' ? window : globalThis);

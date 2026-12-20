@@ -41,6 +41,14 @@ Abra https://reiracofage.github.io/evair/ ou, com uma cópia do projeto, o `inde
 - `for`, que funciona igual ao `while`: `for (int i = 0; i < n; i++)`. O início roda uma vez, e o passo (`i++`), no fim de cada volta, na linha do `for`
   - uma variável declarada no início do `for` só existe dentro dele, e some da memória quando o laço termina
   - o início e o passo podem ficar vazios (`for (; i < n;)`), mas a condição não: sem ela, o laço nunca terminaria
+- funções. Uma função nasce de uma chamada: escreva, na `main`, uma linha que chama uma função que ainda não existe, como `int c = soma(a, 3);`. A caixa de digitação sobe para cima da `main`, com uma sugestão de cabeçalho (`int soma(int a, int b) {`), e você escreve a função ali. Ao fechá-la com `}`, a digitação volta para a `main`
+  - a função roda enquanto você a escreve, com os valores da chamada: os parâmetros já aparecem na memória, e cada linha do corpo roda ao ser digitada
+  - uma função pode chamar outra que ainda não existe: a nova é escrita logo acima dela, e depois a digitação volta para a de antes
+  - **◀ / ▶** entram na função e voltam para quem a chamou. A nota ao lado do cabeçalho diz quem chamou, e a do `return`, o valor devolvido
+  - na memória, cada função em execução tem o seu quadro, acima do da `main`, como na pilha de chamadas. Quando ela termina, o quadro some. Uma função só enxerga as próprias variáveis: usar uma variável da `main` dá erro explicado
+  - parâmetros de tipos simples, ponteiros (`void troca(int *p, int *q)`) e arrays (`int soma(int v[], int n)`); funções `void` ou que devolvem um valor
+  - um `return` no meio da função, como em `if (a > b) return a;`, termina a chamada: as linhas seguintes da função ficam como "não executada"
+  - recursão ainda não é permitida, e só se cria uma função chamando-a: digitar um cabeçalho solto dá erro. Uma linha pode chamar só uma função nova por vez
 - estouro de inteiros (`char c = 200;` vira -56)
 - saída com `printf`, `puts` e `putchar`, no painel "Entrada/Saída" abaixo da memória, que só aparece depois que algo é impresso ou lido. A saída aparece na cor do texto, e um cursor mostra onde entra o próximo texto
   - `printf` aceita `%d %i %u %o %x %X %c %s %f %e %g %p %%`, com largura, precisão, flags (`-+ 0#`), `*` e os modificadores `hh h l ll z`
@@ -53,7 +61,7 @@ Abra https://reiracofage.github.io/evair/ ou, com uma cópia do projeto, o `inde
 - erros explicados: variável não declarada, leitura de lixo, índice fora do array, ponteiro NULL...
 
 O código já começa dentro do `main`: `#include <stdio.h>`, `int main() {` e o `}` final são linhas fixas.
-Linhas como `return 0;` são aceitas, mas não mudam a memória. Dentro de um bloco, `if`, `while` ou `for`, o `return` ainda não é suportado.
+Linhas como `return 0;` são aceitas, mas não mudam a memória. Na `main`, dentro de um bloco, `if`, `while` ou `for`, o `return` ainda não é suportado.
 
 ## Bibliotecas
 

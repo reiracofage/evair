@@ -838,6 +838,137 @@
       'malloc ainda não é suportado'() {
         fails(['#include <stdlib.h>'], 'int *p = malloc(4);', 'ainda não é suportada');
       },
+      'função: a chamada espera, e a função roda enquanto é escrita'() {
+        const pre = ['int a = 2;', 'int c = soma(a, 3);'];
+        const p = run(pre).state;
+        eq(C.writing(p).need, 'soma');
+        eq(p.pending.call.hint, 'int soma(int a, int b) {');
+        eq(val(p, 'c'), undefined);
+        const where = (st) => st.vars.map((v) => `${v.fn || 'main'}:${v.name}=${v.values[0]}`).join();
+        const h = run([...pre, 'int soma(int x, int y) {']).state;
+        eq(where(h), 'main:a=2,main:c=undefined,soma:x=2,soma:y=3');
+        eq(h.stack.join(), 'soma');
+        eq(val(run([...pre, 'int soma(int x, int y) {', 'int r = x + y;']).state, 'r'), 5);
+        const full = run([...pre, 'int soma(int x, int y) {', 'int r = x + y;', 'return r;', '}']);
+        eq(full.state.pending, null);
+        eq(where(full.state), 'main:a=2,main:c=5');
+        eq(full.state.stack.length, 0);
+        const t = full.last.trace;
+        eq(t.map((v) => v.line).join(), '1,2,3,4,1');
+        eq([t[0].calls, t[1].calledBy, t[3].ret.v, t[3].backTo].join(), 'soma,main,5,main');
+        eq(C.runLine(full.state, 'int d = soma(10, 20);').trace.map((v) => v.line).join(), '6,2,3,4,6');
+        eq(val(run([...pre, 'int soma(int x, int y) {', 'int r = x + y;', 'return r;', '}', 'int d = soma(c, c);']).state, 'd'), 10);
+      },
+      'escrevendo uma função, só as variáveis novas nascem'() {
+        const pre = ['int a = 1, b = 2;', 'troca(&a, &b);', 'void troca(int *p, int *q) {'];
+        eq(run(pre).last.created.join(), 'troca.p,troca.q');
+        eq(run([...pre, 'int t = *p;']).last.created.join(), 'troca.t');
+        eq(run([...pre, 'int t = *p;', '*p = *q;']).last.created.join(), '');
+        eq(run(['int c = soma(1, 2);', 'int soma(int x, int y) {', 'int r = x + y;']).last.created.join(), 'soma.r');
+      },
+      'função void com ponteiros'() {
+        const pre = ['int a = 1, b = 2;', 'troca(&a, &b);'];
+        eq(run(pre).state.pending.call.hint, 'void troca(int *pa, int *pb) {');
+        const { state, last } = run([...pre, 'void troca(int *p, int *q) {', 'int t = *p;', '*p = *q;', '*q = t;', '}']);
+        eq([val(state, 'a'), val(state, 'b')].join(), '2,1');
+        const end = last.trace.find((v) => v.line === 6);
+        eq([end.ret, end.backTo].join(), ',main');
+      },
+      'função com vetor e laço'() {
+        const pre = ['int v[3] = {1, 2, 3};', 'int s = soma(v, 3);'];
+        eq(run(pre).state.pending.call.hint, 'int soma(int v[], int a) {');
+        const { state } = run([...pre, 'int soma(int v[], int n) {', 'int t = 0, i = 0;', 'while (i < n) {', 't += v[i];', 'i++;', '}', 'return t;', '}']);
+        eq(val(state, 's'), 6);
+        eq(state.vars.length, 2);
+      },
+      'return no meio da função: o resto não executa'() {
+        const pre = ['int m = maior(5, 3);', 'int maior(int a, int b) {', 'if (a > b) return a;'];
+        const mid = run(pre).state;
+        eq(val(mid, 'm'), 5);
+        eq(C.writing(mid).fn, 'maior');
+        eq(mid.stack.length, 0);
+        const { state, last } = run([...pre, 'return b;', '}']);
+        eq(state.pending, null);
+        eq(last.trace.some((v) => v.line === 3), false);
+        eq(val(C.runLine(state, 'int n = maior(1, 9);').state, 'n'), 9);
+      },
+      'função que chama outra: a nova fica acima'() {
+        const pre = ['int x = dobro(3);', 'int dobro(int n) {', 'return soma(n, n);'];
+        const st = run(pre).state;
+        eq(C.writing(st).need, 'soma');
+        eq(C.writing(st).caller, 'dobro');
+        const { state } = run([...pre, 'int soma(int a, int b) {', 'return a + b;', '}']);
+        eq(state.order.join(), 'soma,dobro');
+        eq(C.writing(state).fn, 'dobro');
+        eq(val(state, 'x'), 6);
+        eq(run([...pre, 'int soma(int a, int b) {', 'return a + b;', '}', '}']).state.pending, null);
+      },
+      'função usada como condição devolve bool'() {
+        const pre = ['#include <stdbool.h>', 'int x = 4;', 'if (par(x)) {'];
+        eq(run(pre).state.pending.call.hint, 'bool par(int x) {');
+        fails(pre, 'int par(int n) {', 'precisa devolver bool');
+        const { state } = run([...pre, 'bool par(int n) {', 'return n % 2 == 0;', '}', 'x = 1;', '}']);
+        eq(val(state, 'x'), 1);
+      },
+      'cabeçalho e corpo na mesma linha'() {
+        const { state } = run(['int x = dobro(4);', 'int dobro(int n) { return 2 * n; }']);
+        eq(val(state, 'x'), 8);
+        eq(state.pending, null);
+      },
+      'a função tem as próprias variáveis'() {
+        const { state, last } = run(['int x = 5;', 'int y = f(x);', 'int f(int x) {', 'x = x * 10;', 'return x;', '}']);
+        eq([val(state, 'x'), val(state, 'y')].join(), '5,50');
+        eq(last.trace.find((v) => v.line === 3).changed.join(), 'f.x');
+      },
+      'chamada pulada por um if: a função é escrita sem rodar'() {
+        const { state, last } = run(['int x = 0;', 'if (x > 0) x = f(x);', 'int f(int n) {', 'return n * 2;', '}']);
+        eq(val(state, 'x'), 0);
+        eq(state.pending, null);
+        eq(last.trace.some((v) => v.line >= 2), false);
+      },
+      'scanf dentro da função'() {
+        const pre = ['int x = le();', 'int le() {', 'int v;'];
+        eq(C.runLine(run(pre).state, 'scanf("%d", &v);').needInput, true);
+        const { state, last } = run([...pre, ['scanf("%d", &v);', '7\n'], 'return v;', '}']);
+        eq(val(state, 'x'), 7);
+        const read = last.trace.find((v) => v.typed.length);
+        eq([read.line, read.owner, read.typedAt, read.typed[0]].join(), '3,3,0,7\n');
+      },
+      'função chamada num while'() {
+        const { state } = run(['int i = 0, s = 0;', 'while (i < 3) {', 's = soma(s, i);', 'int soma(int a, int b) {', 'return a + b;', '}', 'i++;', '}']);
+        eq(val(state, 's'), 3);
+      },
+      'recuo e estado da escrita de uma função'() {
+        let st = run(['int x = f(1);']).state;
+        eq(C.indentOf(st, 'int f(int n) {'), 0);
+        st = C.runLine(st, 'int f(int n) {').state;
+        eq(C.indentOf(st, 'return n;'), 1);
+        eq(C.indentOf(st, '}'), 0);
+        eq(C.writing(st).fn, 'f');
+        eq(C.writing(run(['int y = 2;']).state), null);
+      },
+      'erros de funções'() {
+        const f1 = ['int x = f(1);'];
+        fails(f1, 'int g(int n) {', 'pede a função f');
+        fails(f1, 'int f(int a, int b) {', 'chamada com 1 argumento');
+        fails(f1, 'void f(int a) {', 'não pode ser void');
+        fails(f1, 'x = 2;', 'cabeçalho');
+        fails(f1, 'int f(int a);', 'protótipo');
+        fails([...f1, 'int f(int n) {'], 'return f(n);', 'recursão');
+        fails([...f1, 'int f(int n) {', 'return g(n);', 'int g(int n) {'], 'return f(n);', 'recursão');
+        fails(['int a = 1;', ...f1, 'int f(int n) {'], 'return a;', 'é da main');
+        fails([...f1, 'int f(int n) {', 'n++;'], '}', 'sem return');
+        fails(['f(1);', 'void f(int n) {'], 'return n;', 'é void');
+        fails([...f1, 'int f(int n) {'], 'return;', 'escreva o valor');
+        fails([...f1, 'int f(int n) {', 'return n;', '}'], 'int y = f(1, 2);', 'recebe 1 argumento');
+        fails([], 'int x = f(1) + g(2);', 'duas funções');
+        fails([], 'int f(int a) {', 'começa por uma chamada');
+        fails(['int a = 1;'], 'int b = a(2);', 'é uma variável');
+        fails([], 'int x = main();', 'main não pode ser chamada');
+        fails(['int a = 1;', 'troca(a);'], 'void troca(int *p) {', 'parâmetro p de troca');
+        fails(['f(1);', 'void f(int n) {', '}'], 'int y = f(2);', 'é void');
+        fails(['int *p = f();', 'int *f() {', 'int x = 5;', 'return &x;', '}'], 'int y = *p;', 'quando a função f terminou');
+      },
     };
 
     let passed = 0;

@@ -39,6 +39,15 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
     repetir uma linha dá o mesmo número.
   - Quando o `scanf` precisa de entrada, devolve `{ ok: false, needInput: true, state: parcial }`.
     A interface pede o texto e roda a mesma linha de novo, com a entrada acumulada.
+  - Funções do usuário: `funcs` (o código de cada uma), `pending` (a linha da main que chamou uma função
+    ainda sendo escrita), `defs` (as funções sendo escritas, com uma pilha `ctl` só para conferir a sintaxe),
+    `order` (a ordem no arquivo) e `stack` (as chamadas em andamento). Enquanto uma função é escrita, cada
+    linha nova entra no `code` dela e a linha pendente roda de novo, desde `pending.base`, até onde a função
+    já foi escrita (`Suspend`). Por isso as linhas desse grupo têm `group` no resultado, e só o `trace` da
+    última vale na linha do tempo. A entrada do `scanf` de cada linha do grupo fica em `pending.inputs`, e a
+    visita que a leu tem o `owner` da linha que a recebeu.
+  - Numa chamada (`callUser`), as variáveis da função ganham `fn` e o id `soma.x`, e `find` só enxerga as
+    do quadro atual (`frameFrom`). O `return` lança `Return`, que `callUser` pega.
 - `js/app.js`: a interface. Guarda `history` (linhas) e `states` (memória depois de cada linha).
   As linhas de `#include` ficam no histórico como as outras (`h.include`), mas aparecem no cabeçalho.
   Desfazer só tira o último estado.
@@ -80,7 +89,19 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   chaves. Se o laço todo está numa linha, é a próxima: a caixa de digitação, se ela ainda não existe.
 - A entrada do `scanf` vai para o buffer uma linha por vez, só quando ele precisa dela. Num laço, trocar
   a entrada de uma volta mantém as das outras.
-- `return` executado dentro de um bloco, `if` ou laço dá erro: ainda não há como terminar o programa.
+- `return` executado na main dentro de um bloco, `if` ou laço dá erro: ainda não há como terminar o programa.
+- Uma função só nasce de uma chamada: uma linha que chama uma função que não é de nenhuma biblioteca faz a
+  caixa de digitação subir para logo acima de quem chamou (a main, ou a função sendo escrita), com o
+  cabeçalho sugerido no placeholder. O cabeçalho precisa bater com a chamada (nome, número de argumentos,
+  não ser void se o valor é usado, devolver bool se é condição). Digitar um cabeçalho solto dá erro.
+- A função roda enquanto é escrita, com os valores da chamada; um `return` no meio dela termina a chamada,
+  e as linhas seguintes ficam "não executada". Ao fechar a função com `}`, a linha pendente termina.
+  Recursão é proibida, e uma linha só pode chamar uma função nova. Desfazer tira uma linha por vez.
+- Na memória, com funções no programa, cada chamada em andamento tem um quadro, acima do da main, e as
+  variáveis só são arrastadas dentro do quadro delas. Os endereços de um quadro que terminou não são
+  reaproveitados, como os de um bloco.
+- Na linha do tempo, ◀ ▶ entram na função (nota "chamada pela main" no cabeçalho) e voltam para quem
+  chamou (nota "devolve 5 para a main" no return).
 - `bool` é estrito: só aceita `true`, `false`, 0 ou 1. Converter outro valor exige cast explícito.
 - O buffer do stdin funciona como no C (sobra o `'\n'` depois de um `%d`, por exemplo), e a
   interface mostra o que sobrou nele.
