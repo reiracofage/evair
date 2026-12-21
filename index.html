@@ -48,6 +48,7 @@
       <form id="entry" class="entry" autocomplete="off">
         <span class="lineno" id="nextno">1</span>
         <input id="input" spellcheck="false" aria-label="Próxima linha de código C"
+               title="Com o campo vazio, → aceita a sugestão"
                placeholder="int evair = 42;">
         <button type="submit" title="Executar a linha (Enter)">Enter ↵</button>
       </form>
@@ -62,6 +63,21 @@
         <h2 id="mem-title">Memória</h2>
         <div class="actions">
           <button type="button" id="arrange" title="Desfaz os arrastes e volta ao arranjo automático">Reposicionar</button>
+          <button type="button" class="mode" id="blocks" role="switch" aria-checked="false"
+                  aria-label="Modo Blocos" aria-keyshortcuts="Control+B"
+                  title="Modo Pilha: clique para o Modo Blocos (Ctrl+B)">
+            <!-- uma pilha: itens empilhados numa bandeja -->
+            <svg class="stack" viewBox="0 0 24 24" aria-hidden="true">
+              <path class="line" d="M3.5 13v7.5h17V13"/>
+              <path class="line" d="M7 17h10M7.5 13.2l9.8.9M8.6 9.1l9.5 2.4M10.6 5.3l8.7 4.3"/>
+            </svg>
+            <!-- um bloco de montar, com dois pinos em cima -->
+            <svg class="brick" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="7" y="5" width="4" height="3.5" rx="0.8"/>
+              <rect x="13" y="5" width="4" height="3.5" rx="0.8"/>
+              <rect x="3" y="8" width="18" height="11" rx="1.5"/>
+            </svg>
+          </button>
         </div>
       </div>
       <div class="memory" id="memory">
@@ -98,7 +114,8 @@
         </div>
 
         <button type="button" class="toggle" id="io-toggle" role="switch" aria-checked="false"
-                title="Mostra a entrada e a saída em painéis separados">Separar</button>
+                aria-keyshortcuts="Control+I"
+                title="Mostra a entrada e a saída em painéis separados (Ctrl+I)">Separar</button>
       </div>
     </section>
   </main>

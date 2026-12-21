@@ -27,6 +27,7 @@
     back: $('#back'),
     forward: $('#forward'),
     closing: $('#closing'),
+    blocks: $('#blocks'),
   };
 
   // Campo onde se digita a entrada do scanf, dentro do terminal.
@@ -59,6 +60,7 @@
   // line: a linha do scanf, que num while pode ser anterior a at }
   let redo = null;
   let split = false; // entrada e saída em painéis separados?
+  let blocks = false; // memória no modo blocos (true) ou no modo pilha, o padrão
 
   // Posições escolhidas pelo usuário ao arrastar: id da variável -> { x, y }.
   // Variáveis sem posição seguem o arranjo automático, abaixo das arrastadas.
@@ -154,7 +156,7 @@
   const fnLabel = (fn) => (fn === 'main' ? 'a main' : fn);
 
   /** O que aconteceu no controle de fluxo da linha, para mostrar ao lado dela. */
-  function flowNote({ conds = [], lap, laps, skipped, elseRan, ended = [], calls, waits, calledBy, ret, backTo, state }) {
+  function flowNote({ conds = [], lap, laps, skipped, elseRan, ended = [], calls, waits, calledBy, ret, backTo, exit, state }) {
     const notes = [];
     if (calledBy) notes.push(calledBy === 'main' ? 'chamada pela main' : `chamada por ${calledBy}`);
     if (ended.length) notes.push(`${listNames(ended)} ${ended.length > 1 ? 'deixam' : 'deixa'} de existir`);
@@ -167,6 +169,7 @@
     else if (calls) notes.push(`chama ${calls}`);
     if (ret) notes.push(`devolve ${C.formatValue(state, ret.v, ret.t).text} para ${fnLabel(backTo)}`);
     else if (backTo) notes.push(`volta para ${fnLabel(backTo)}`);
+    if (exit !== null && exit !== undefined) notes.push(`fim do programa: a main devolve ${exit}`);
     return notes.join(' · ');
   }
 
@@ -646,7 +649,9 @@
       const note = v ? flowNote(v) : never ? 'não executada' : '';
       if ((v && v.skipped) || never) {
         li.classList.add('skipped');
-        li.title = never ? 'Esta linha não foi executada' : 'Esta linha foi pulada: a condição não permitiu chegar nela';
+        li.title = never ? 'Esta linha não foi executada'
+          : v.state.exit ? 'Esta linha não foi executada: o programa já terminou no return da main'
+            : 'Esta linha foi pulada: a condição não permitiu chegar nela';
       }
       if (note) li.append(el('span', 'note', note));
       else if (constsOf(h, shown).length) li.append(el('span', 'note', 'Enter muda o valor'));
@@ -777,15 +782,36 @@
     renderMemory();
   }
 
+  /** Alterna o painel da memória entre o modo pilha (padrão) e o modo blocos. */
+  function toggleBlocks() {
+    blocks = !blocks;
+    els.blocks.setAttribute('aria-checked', String(blocks));
+    els.blocks.title = blocks ? 'Modo Blocos: clique para o Modo Pilha (Ctrl+B)' : 'Modo Pilha: clique para o Modo Blocos (Ctrl+B)';
+    last = null; // trocar de modo não é uma linha nova: nada nasce nem muda
+    renderMemory();
+  }
+
   function renderMemory() {
     const st = viewed();
-    const created = new Set(last ? last.created : []);
-    const changed = new Set(last ? last.changed : []);
     els.cells.innerHTML = '';
     els.empty.hidden = st.vars.length > 0 || st.stack.length > 0;
-    // Com funções no programa, cada função em execução tem o seu quadro, como na pilha de
-    // chamadas: o da função chamada por último fica em cima, e o da main, embaixo.
+    // Sem funções no programa, os dois modos são iguais: as variáveis, sem quadro.
     const framed = current().order.length > 0;
+    if (framed && blocks) renderBlocks(st);
+    else renderStack(st, framed);
+    applyPositions();
+
+    els.arrange.disabled = positions.size === 0;
+    drawArrows();
+    // de novo depois que a animação de entrada termina e as caixas param de se mexer
+    setTimeout(drawArrows, 400);
+  }
+
+  /**
+   * Modo pilha: cada função em execução tem o seu quadro, como na pilha de chamadas: o da função
+   * chamada por último fica em cima, e o da main, embaixo. Quando a função termina, o quadro some.
+   */
+  function renderStack(st, framed) {
     const names = ['main', ...st.stack];
     const boxes = new Map(names.map((fn, k) => {
       const frame = el('section', framed ? 'frame' : 'frame bare');
@@ -804,59 +830,117 @@
     for (const [fn, cells] of boxes) {
       if (framed && !st.vars.some((v) => (v.fn || 'main') === fn)) cells.append(el('p', 'frame-empty', 'sem variáveis'));
     }
+    for (const v of st.vars) (boxes.get(v.fn || 'main') || boxes.get('main')).append(varBox(st, v, v.id, true));
+  }
 
-    for (const v of st.vars) {
-      const es = C.sizeOf(v.type);
-      const box = el('div', 'var');
-      box.dataset.name = v.id;
-      box.title = 'Arraste para mudar a posição';
-      if (v.isArray) box.classList.add('is-array');
-      // a animação de nascer é só para linhas novas, não ao navegar na linha do tempo
-      if (created.has(v.id) && !last.replay) box.classList.add('is-new');
-
-      box.append(el('div', 'var-name', v.name));
-      const row = el('div', 'var-cells');
-      v.values.forEach((val, i) => {
-        const cell = el('div', 'cell');
-        cell.dataset.addr = v.addr + i * es;
-        const f = C.formatValue(st, val, v.type);
-        cell.append(el('span', 'val', f.text));
-        if (f.garbage) {
-          cell.classList.add('is-garbage');
-          cell.title = 'Ainda sem valor: contém lixo de memória';
+  /**
+   * Modo blocos, como no desenho das aulas: cada chamada é um bloco com três partes, a chamada,
+   * a execução (as variáveis dela) e o retorno. A chamada feita de dentro de uma função fica dentro
+   * do bloco dela, no ponto da execução onde aconteceu. Quando a função termina, o bloco fica, apagado,
+   * com as variáveis como estavam no fim e o valor devolvido.
+   */
+  function renderBlocks(st) {
+    const live = st.calls.filter((c) => !c.done);
+    const running = live.length ? live[live.length - 1].id : null;
+    const block = (c) => {
+      const box = el('section', 'call');
+      if (c && c.done) box.classList.add('is-done');
+      if (c ? c.id === running : running === null) box.classList.add('is-running');
+      const head = el('div', 'call-head');
+      if (c) {
+        const args = c.args.map((a) => C.formatValue(st, a.v, a.t).text).join(', ');
+        head.append(el('code', null, `${c.fn}(${args})`));
+        const by = c.parent === null ? 'main' : st.calls[c.parent].fn;
+        head.title = `Chamada por ${by}`;
+      } else {
+        head.append(el('code', null, 'main()'));
+      }
+      const body = el('div', 'call-body');
+      // as variáveis e as chamadas, na ordem em que apareceram: os endereços só crescem
+      const vars = c && c.done ? c.vars : st.vars.filter((v) => (c ? v.call === c.id : v.call === undefined));
+      const items = [
+        ...vars.map((v) => ({ at: v.addr, k: 1, node: () => varBox(st, v, `${c ? c.id : 'main'}:${v.id}`, !(c && c.done)) })),
+        ...st.calls.filter((d) => d.parent === (c ? c.id : null)).map((d) => ({ at: d.at, k: 0, node: () => block(d) })),
+      ].sort((x, y) => x.at - y.at || x.k - y.k);
+      if (!items.length) body.append(el('p', 'frame-empty', 'sem variáveis'));
+      // As variáveis entre duas chamadas formam um trecho, e só são arrastadas dentro dele: as que
+      // nasceram antes de uma chamada ficam acima do bloco dela, e as que nasceram depois, abaixo.
+      let seg = null;
+      for (const it of items) {
+        if (it.k === 0) {
+          seg = null;
+          body.append(it.node());
+          continue;
         }
-        if (f.sub) cell.append(el('span', 'sub', f.sub));
-        if (v.type.ptr && val) {
-          cell.classList.add('is-pointer');
-          cell.dataset.target = val;
-          cell.append(el('span', 'sub', f.target ? '→ ' + f.target : '→ ?'));
-        }
-        if (v.isArray) {
-          cell.append(el('span', 'idx', `[${i}]`));
-          cell.title = cell.title || `${v.name}[${i}] em ${C.hex(v.addr + i * es)}`;
-        }
-        const key = v.isArray ? `${v.id}[${i}]` : v.id;
-        if (changed.has(key) && !created.has(v.id)) cell.classList.add('is-changed');
-        row.append(cell);
-      });
-      box.append(row);
+        if (!seg) body.append((seg = el('div', 'frame-cells call-seg')));
+        seg.append(it.node());
+      }
+      box.append(head, body);
+      if (c) {
+        const ret = el('div', 'call-ret');
+        if (c.done && c.ret) ret.append(el('code', null, C.formatValue(st, c.ret.v, c.ret.t).text));
+        else if (c.done) ret.append(el('span', null, 'terminou'));
+        else if (c.id === running) ret.append(el('span', null, 'em execução'));
+        else ret.append(el('span', null, `esperando ${live[live.findIndex((d) => d.id === c.id) + 1].fn}`));
+        ret.title = c.done ? 'O que a função devolveu' : 'A função ainda não terminou';
+        box.append(ret);
+      }
+      return box;
+    };
+    els.cells.append(block(null));
+  }
 
-      const dims = v.isArray ? `[${v.values.length}]` : '';
-      const meta = el('div', 'var-meta');
-      meta.append(
-        el('span', 'type', C.typeName(v.type) + dims),
-        el('span', 'addr', C.hex(v.addr)),
-        el('span', 'size', `${es * v.values.length} B`),
-      );
-      box.append(meta);
-      (boxes.get(v.fn || 'main') || boxes.get('main')).append(box);
-    }
-    applyPositions();
+  /**
+   * A caixa de uma variável. key identifica a caixa para o arraste; live diz se ela pode mostrar o
+   * que nasceu ou mudou nesta linha (a de uma chamada que já terminou, não).
+   */
+  function varBox(st, v, key, live) {
+    const created = new Set(live && last ? last.created : []);
+    const changed = new Set(live && last ? last.changed : []);
+    const es = C.sizeOf(v.type);
+    const box = el('div', 'var');
+    box.dataset.name = key;
+    box.title = 'Arraste para mudar a posição';
+    if (v.isArray) box.classList.add('is-array');
+    // a animação de nascer é só para linhas novas, não ao navegar na linha do tempo
+    if (created.has(v.id) && !last.replay) box.classList.add('is-new');
 
-    els.arrange.disabled = positions.size === 0;
-    drawArrows();
-    // de novo depois que a animação de entrada termina e as caixas param de se mexer
-    setTimeout(drawArrows, 400);
+    box.append(el('div', 'var-name', v.name));
+    const row = el('div', 'var-cells');
+    v.values.forEach((val, i) => {
+      const cell = el('div', 'cell');
+      cell.dataset.addr = v.addr + i * es;
+      const f = C.formatValue(st, val, v.type);
+      cell.append(el('span', 'val', f.text));
+      if (f.garbage) {
+        cell.classList.add('is-garbage');
+        cell.title = 'Ainda sem valor: contém lixo de memória';
+      }
+      if (f.sub) cell.append(el('span', 'sub', f.sub));
+      if (v.type.ptr && val) {
+        if (live) cell.classList.add('is-pointer');
+        cell.dataset.target = val;
+        cell.append(el('span', 'sub', f.target ? '→ ' + f.target : '→ ?'));
+      }
+      if (v.isArray) {
+        cell.append(el('span', 'idx', `[${i}]`));
+        cell.title = cell.title || `${v.name}[${i}] em ${C.hex(v.addr + i * es)}`;
+      }
+      const k = v.isArray ? `${v.id}[${i}]` : v.id;
+      if (changed.has(k) && !created.has(v.id)) cell.classList.add('is-changed');
+      row.append(cell);
+    });
+    box.append(row);
+
+    const dims = v.isArray ? `[${v.values.length}]` : '';
+    const meta = el('div', 'var-meta');
+    meta.append(
+      el('span', 'type', C.typeName(v.type) + dims),
+      el('span', 'addr', C.hex(v.addr)),
+      el('span', 'size', `${es * v.values.length} B`),
+    );
+    box.append(meta);
+    return box;
   }
 
   /** Setas dos ponteiros até a célula para onde apontam. */
@@ -902,26 +986,31 @@
 
   /**
    * Coloca as caixas arrastadas nas suas posições e empurra as demais para baixo delas. Cada
-   * quadro de função é separado: uma variável só se move dentro do quadro dela.
+   * quadro ou bloco de função é separado: uma variável só se move dentro do dela. No modo blocos, as
+   * chamadas de dentro de um bloco ficam no fluxo, abaixo das variáveis arrastadas.
    */
   function applyPositions() {
     for (const frame of els.cells.querySelectorAll('.frame-cells')) {
       let bottom = 0;
-      for (const box of frame.querySelectorAll('.var')) {
+      let flowing = false; // alguma caixa segue o arranjo automático, abaixo das arrastadas?
+      for (const box of frame.querySelectorAll(':scope > .var')) {
         const pos = positions.get(box.dataset.name);
         box.classList.toggle('is-pinned', !!pos);
-        if (!pos) continue;
+        if (!pos) {
+          flowing = true;
+          continue;
+        }
         box.style.left = pos.x + 'px';
         box.style.top = pos.y + 'px';
         bottom = Math.max(bottom, pos.y + box.offsetHeight);
       }
-      frame.style.paddingTop = bottom ? bottom + FLOW_GAP + 'px' : '';
+      frame.style.paddingTop = bottom ? bottom + (flowing ? FLOW_GAP : 0) + 'px' : '';
     }
   }
 
   /** No primeiro arraste num quadro, fixa as caixas dele onde estão, para nenhuma pular de lugar. */
   function pinAll(frame) {
-    const boxes = [...frame.querySelectorAll('.var')];
+    const boxes = [...frame.querySelectorAll(':scope > .var')];
     const spots = boxes.map((box) => ({ name: box.dataset.name, x: box.offsetLeft, y: box.offsetTop }));
     for (const { name, x, y } of spots) if (!positions.has(name)) positions.set(name, { x, y });
     applyPositions();
@@ -977,6 +1066,15 @@
       recall = Math.max(0, Math.min(history.length, recall));
       els.input.value = recall === history.length ? '' : history[recall].src;
       indentInput();
+    } else if (e.key === 'ArrowRight' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey
+      && els.input.value === '' && els.input.placeholder) {
+      // com o campo vazio, → aceita a sugestão; de "} fecha o bloco", só o }
+      e.preventDefault();
+      const tip = els.input.placeholder;
+      els.input.value = tip.startsWith('}') ? '}' : tip;
+      els.form.classList.remove('has-error');
+      indentInput();
+      goToEnd();
     } else if (e.key === 'Escape') {
       clearError();
     } else if (e.key === 'z' && (e.ctrlKey || e.metaKey) && els.input.value === '') {
@@ -1002,6 +1100,18 @@
   // Ctrl+← e Ctrl+→ fazem o mesmo que ◀ e ▶, de qualquer lugar da página. Com a tecla segurada,
   // a repetição do teclado continua navegando.
   document.addEventListener('keydown', (e) => {
+    // Ctrl+B troca o modo da memória, de qualquer lugar da página; segurar a tecla não fica trocando
+    if (e.key.toLowerCase() === 'b' && e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+      e.preventDefault();
+      if (!e.repeat) toggleBlocks();
+      return;
+    }
+    // Ctrl+I separa ou junta a entrada e a saída, quando o painel delas está na tela
+    if (e.key.toLowerCase() === 'i' && e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+      e.preventDefault();
+      if (!e.repeat && !els.io.hidden) toggleSplit();
+      return;
+    }
     const delta = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
     if (!delta || !e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
     e.preventDefault();
@@ -1011,6 +1121,7 @@
   els.undo.addEventListener('click', undo);
   els.clear.addEventListener('click', clearAll);
   els.arrange.addEventListener('click', arrange);
+  els.blocks.addEventListener('click', toggleBlocks);
   els.ioToggle.addEventListener('click', toggleSplit);
 
   // ------------------------------------------------------------ tema

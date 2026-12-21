@@ -170,7 +170,16 @@ button {
   color: var(--muted);
 }
 
-.actions { display: flex; gap: 8px; }
+.actions { display: flex; align-items: center; gap: 8px; }
+/* modo da memória: a pilha à esquerda e o bloco à direita; o do modo atual fica destacado */
+.actions .mode { display: flex; align-items: center; gap: 4px; padding: 3px 8px; }
+.mode svg { width: 20px; height: 20px; }
+.mode .line { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.mode .brick { fill: currentColor; }
+.mode .stack,
+.mode[aria-checked="true"] .brick { color: var(--accent); opacity: 1; }
+.mode .brick,
+.mode[aria-checked="true"] .stack { color: var(--muted); opacity: 0.3; }
 
 .actions button {
   background: transparent;
@@ -550,6 +559,47 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 }
 
 .frame-head code { color: var(--fn); font-size: 13px; font-weight: 600; }
+
+/* modo blocos: cada chamada é um bloco com a chamada, a execução e o retorno */
+.call {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 55%, transparent);
+  transition: opacity 0.3s;
+}
+
+.call.is-running { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+/* o bloco de uma chamada que terminou: as variáveis apagadas, mas as linhas e o retorno bem visíveis */
+.call.is-done,
+.call.is-done > .call-head,
+.call.is-done > .call-ret {
+  border-color: color-mix(in srgb, var(--muted) 55%, var(--line));
+  border-style: dashed;
+}
+.call.is-done > .call-head { border-width: 0 0 1px; }
+.call.is-done > .call-ret { border-width: 1px 0 0; }
+.call.is-done > .call-body > .call-seg .cell { border-style: dashed; }
+.call.is-done > .call-head code { opacity: 0.6; }
+.call.is-done > .call-body > .call-seg,
+.call.is-done > .call-body > .frame-empty { opacity: 0.4; }
+.call.is-done > .call-ret { opacity: 0.85; }
+
+.call-head,
+.call-ret {
+  padding: 6px 14px;
+  font: 12px var(--sans);
+  color: var(--muted);
+}
+
+.call-head { border-bottom: 1px solid var(--line); }
+.call-ret { border-top: 1px solid var(--line); min-height: 30px; }
+.call-head code { color: var(--fn); font: 600 13px var(--mono); }
+.call-ret code { color: var(--text); font: 600 14px var(--mono); }
+.call-ret span { font-style: italic; }
+/* entre fileiras de variáveis, espaço para as setas passarem por baixo; antes de um bloco, menos */
+.call-body { display: flex; flex-direction: column; gap: 16px; padding: 14px 18px; }
+/* as variáveis entre duas chamadas; embaixo, espaço para as setas passarem */
+.call-seg { gap: 44px 36px; padding-bottom: 22px; }
 
 .frame-empty { margin: 0; color: var(--faint); font: italic 12px var(--sans); }
 

@@ -19,6 +19,7 @@ Abra https://reiracofage.github.io/evair/ ou, com uma cópia do projeto, o `inde
 - **Trocar uma constante**: ao navegar até uma linha como `int a = 10;` ou `a = 20;`, a constante vira um campo editável no próprio código. Troque e tecle Enter: o código muda, e a linha e todas as seguintes rodam de novo (Esc volta ao valor de antes). Só vale para constantes: em `int a = b;`, `int a = 2 + 2;` ou `a += 5;` não há campo
 - O **sol**, no canto direito do topo, muda para o tema claro, e a **lua**, para o escuro (o padrão). O navegador lembra a escolha
 - **Desfazer** (ou Ctrl+Z com a entrada vazia) apaga a última linha
+- com a entrada vazia, **→** preenche a entrada com a sugestão apagada que aparece nela, como o cabeçalho de uma função nova (de "} fecha o bloco", só o `}`)
 - **Arraste** as caixas da memória com o mouse para reorganizar o desenho; as setas dos ponteiros acompanham. **Reposicionar** volta ao arranjo automático
 
 ## O que já funciona
@@ -48,6 +49,7 @@ Abra https://reiracofage.github.io/evair/ ou, com uma cópia do projeto, o `inde
   - na memória, cada função em execução tem o seu quadro, acima do da `main`, como na pilha de chamadas. Quando ela termina, o quadro some. Uma função só enxerga as próprias variáveis: usar uma variável da `main` dá erro explicado
   - parâmetros de tipos simples, ponteiros (`void troca(int *p, int *q)`) e arrays (`int soma(int v[], int n)`); funções `void` ou que devolvem um valor
   - um `return` no meio da função, como em `if (a > b) return a;`, termina a chamada: as linhas seguintes da função ficam como "não executada"
+  - o botão ao lado de Reposicionar, com o desenho de uma pilha e o de um bloco de montar (o do modo atual fica destacado), ou Ctrl+B, troca a memória do modo pilha (o padrão) para o modo blocos, como nos desenhos de aula: cada chamada é um bloco com três partes, a chamada (`soma(2, 3)`), a execução (as variáveis dela) e o retorno (o valor devolvido). A chamada feita de dentro de uma função aparece dentro do bloco dela, e, quando termina, o bloco não some: fica apagado, com as variáveis como estavam no fim
   - recursão ainda não é permitida, e só se cria uma função chamando-a: digitar um cabeçalho solto dá erro. Uma linha pode chamar só uma função nova por vez
 - estouro de inteiros (`char c = 200;` vira -56)
 - saída com `printf`, `puts` e `putchar`, no painel "Entrada/Saída" abaixo da memória, que só aparece depois que algo é impresso ou lido. A saída aparece na cor do texto, e um cursor mostra onde entra o próximo texto
@@ -57,11 +59,11 @@ Abra https://reiracofage.github.io/evair/ ou, com uma cópia do projeto, o `inde
   - aceita `%d %i %u %o %x %c %s %f %e %g`, com largura, `*` e os modificadores `hh h l ll z`, e texto fixo no formato, como `"%d/%d"`
   - o buffer de entrada funciona como no C: o que o `scanf` não leu fica para o próximo, e o painel mostra o que sobrou (por exemplo o `'\n'` que um `%c` seguinte leria)
   - erros explicados: faltou o `&`, tipo errado (`%f` com `double*` sugere `%lf`) e `%s` maior que o array (estouro de buffer)
-- o botão **Separar**, no canto do painel "Entrada/Saída", mostra a entrada (40%) e a saída (60%) em painéis lado a lado, no mesmo espaço. Dá para alternar a qualquer momento, até com o `scanf` esperando
+- o botão **Separar** (ou Ctrl+I), no canto do painel "Entrada/Saída", mostra a entrada (40%) e a saída (60%) em painéis lado a lado, no mesmo espaço. Dá para alternar a qualquer momento, até com o `scanf` esperando
 - erros explicados: variável não declarada, leitura de lixo, índice fora do array, ponteiro NULL...
 
 O código já começa dentro do `main`: `#include <stdio.h>`, `int main() {` e o `}` final são linhas fixas.
-Linhas como `return 0;` são aceitas, mas não mudam a memória. Na `main`, dentro de um bloco, `if`, `while` ou `for`, o `return` ainda não é suportado.
+O `return` da `main`, como `return 0;`, termina o programa, até mesmo dentro de um `if` ou de um laço. As linhas digitadas depois dele são conferidas, mas ficam como "não executada".
 
 ## Bibliotecas
 

@@ -48,6 +48,10 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
     visita que a leu tem o `owner` da linha que a recebeu.
   - Numa chamada (`callUser`), as variáveis da função ganham `fn` e o id `soma.x`, e `find` só enxerga as
     do quadro atual (`frameFrom`). O `return` lança `Return`, que `callUser` pega.
+  - `calls` registra cada chamada, para o modo blocos: `{ id, fn, args, parent, at, ret, done, vars }`. `parent` é
+    o id da chamada de dentro da qual ela foi feita (null na main), `at` é o `nextAddr` no início dela (para
+    ordenar blocos e variáveis), e `vars` são as variáveis no fim. As variáveis de uma chamada têm `v.call`.
+    Ao terminar, o registro é trocado por um novo, nunca alterado: as memórias guardadas o compartilham.
 - `js/app.js`: a interface. Guarda `history` (linhas) e `states` (memória depois de cada linha).
   As linhas de `#include` ficam no histórico como as outras (`h.include`), mas aparecem no cabeçalho.
   Desfazer só tira o último estado.
@@ -89,7 +93,10 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   chaves. Se o laço todo está numa linha, é a próxima: a caixa de digitação, se ela ainda não existe.
 - A entrada do `scanf` vai para o buffer uma linha por vez, só quando ele precisa dela. Num laço, trocar
   a entrada de uma volta mantém as das outras.
-- `return` executado na main dentro de um bloco, `if` ou laço dá erro: ainda não há como terminar o programa.
+- O `return` executado na main termina o programa, em qualquer lugar (num if ou num laço também): ele guarda
+  `state.exit = { v, names }`, e daí em diante `isRunning` é falso, então as linhas seguintes são só conferidas,
+  como as puladas, e ficam "não executada". As variáveis declaradas depois dele ficam em `exit.names`, para a
+  conferência dos nomes. Um laço não dá mais voltas depois dele. A main devolve int: `return;` dá erro.
 - Uma função só nasce de uma chamada: uma linha que chama uma função que não é de nenhuma biblioteca faz a
   caixa de digitação subir para logo acima de quem chamou (a main, ou a função sendo escrita), com o
   cabeçalho sugerido no placeholder. O cabeçalho precisa bater com a chamada (nome, número de argumentos,
@@ -100,6 +107,14 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
 - Na memória, com funções no programa, cada chamada em andamento tem um quadro, acima do da main, e as
   variáveis só são arrastadas dentro do quadro delas. Os endereços de um quadro que terminou não são
   reaproveitados, como os de um bloco.
+- A memória tem dois modos, trocados pelo botão ao lado de "Reposicionar" (`#blocks`, com o desenho de uma pilha e o de um bloco; o do modo atual fica destacado; atalho Ctrl+B, de qualquer lugar da página): pilha (o padrão, os
+  quadros acima) e blocos, como nos desenhos de aula. No modo blocos, cada chamada é um bloco com a chamada
+  (`soma(2, 3)`), a execução e o retorno ("em execução", "esperando f", o valor devolvido ou "terminou"); a
+  chamada feita de dentro de outra fica dentro do bloco dela, entre as variáveis, na ordem dos endereços. O
+  bloco de uma chamada que terminou fica, apagado, com as variáveis do fim, sem setas nem destaques. Sem
+  funções no programa, os dois modos são iguais. As posições arrastadas são separadas por modo e por chamada.
+  As variáveis entre dois blocos formam um trecho (`.call-seg`), e só são arrastadas dentro dele: a que
+  nasceu depois de uma chamada nunca sobe acima do bloco dela, e a que nasceu antes nunca desce abaixo.
 - Na linha do tempo, ◀ ▶ entram na função (nota "chamada pela main" no cabeçalho) e voltam para quem
   chamou (nota "devolve 5 para a main" no return).
 - `bool` é estrito: só aceita `true`, `false`, 0 ou 1. Converter outro valor exige cast explícito.
@@ -121,9 +136,11 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   usa o mesmo `rerun()`. Não vale para variáveis, expressões, `+=` nem `NULL`, e o valor novo também
   precisa ser uma constante (`CMem.isConstant`). `runLine` diz onde elas estão em `consts`.
   A animação da variável nascendo só toca em linhas novas, nunca ao navegar.
-- O botão "Separar" troca o painel único (padrão) por dois: "Entrada" à esquerda (40%) e "Saída" à
+- O botão "Separar" (atalho Ctrl+I, só com o painel na tela) troca o painel único (padrão) por dois: "Entrada" à esquerda (40%) e "Saída" à
   direita (60%), juntos no mesmo espaço do único. Para isso, o único continua no lugar, invisível,
   e os dois ficam por cima dele.
+- Com o campo de digitação vazio, → aceita a sugestão do placeholder (o cabeçalho sugerido de uma
+  função, `int evair = 42;`...); das que começam por `}`, como "} fecha o bloco", entra só o `}`.
 - Há dois temas: o escuro (padrão) e o claro, escolhido no topo e guardado em
   `localStorage` (`evair-theme`). O botão mostra o tema para o qual muda: sol no escuro, lua no claro.
   Nos dois temas, o fundo do painel do código (`--panel`) é um pouco diferente do da memória (`--bg`):

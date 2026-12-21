@@ -694,8 +694,14 @@
   function createState() {
     return {
       vars: [], nextAddr: STACK_START, out: '', in: '', term: [], libs: [], rng: null, ctl: [], dead: [], lines: 0, code: [],
-      funcs: {}, pending: null, defs: [], order: [], stack: [],
+      funcs: {}, pending: null, defs: [], order: [], stack: [], calls: [], exit: null,
     };
+  }
+
+  /** A chamada de função em execução mais interna, ou undefined na main. */
+  function openCall(s) {
+    for (let k = s.calls.length - 1; k >= 0; k--) if (!s.calls[k].done) return s.calls[k];
+    return undefined;
   }
 
   function cloneState(s) {
@@ -717,6 +723,8 @@
       defs: s.defs,
       order: s.order,
       stack: [...s.stack],
+      calls: [...s.calls],
+      exit: s.exit && { v: s.exit.v, names: [...s.exit.names] },
     };
   }
 
@@ -775,6 +783,7 @@
 
   /** O próximo passo seria executado? */
   function isRunning(state) {
+    if (state.exit) return false; // a main já deu return: o programa terminou
     const f = state.ctl[state.ctl.length - 1];
     if (!f) return true;
     if (f.k === 'while') return f.run && f.cond;
@@ -1054,6 +1063,7 @@
       this.calledBy = null; // no cabeçalho de uma função: quem a chamou
       this.ret = null; // no return: o valor devolvido, e para quem
       this.backTo = null;
+      this.exit = null; // o return da main: o valor com que o programa termina
     }
 
     /** Guarda a visita atual em trace, com a memória como ela ficou. */
@@ -1084,6 +1094,7 @@
         calledBy: this.calledBy,
         ret: this.ret,
         backTo: this.backTo,
+        exit: this.exit,
       });
     }
 
@@ -1096,7 +1107,7 @@
           return;
         }
         const f = ctl.pop();
-        if (f.k === 'while' && f.run && f.cond) {
+        if (f.k === 'while' && f.run && f.cond && !this.s.exit) {
           this.back = f; // o método loop testa a condição de novo
           return;
         }
@@ -1141,6 +1152,11 @@
       this.calledBy = caller;
       this.calls.push(n.name);
       this.s.stack.push(n.name);
+      // o registro da chamada, para o modo blocos da memória: fica depois que ela termina
+      const open = openCall(this.s);
+      const id = this.s.calls.length;
+      this.s.calls.push({ id, fn: n.name, args: values.map((v, i) => ({ v, t: f.params[i].type })),
+        parent: open ? open.id : null, at: this.s.nextAddr, ret: null, done: false, vars: null });
       ctl.push({ k: 'block', run: true, from, names: [], indent: 0, fn: n.name, call: true });
       Object.assign(this, { code: f.code, fn: n.name, frameFrom: from, ctlFrom: depth });
       f.params.forEach((p, i) => {
@@ -1163,6 +1179,9 @@
       this.visit(line, true);
       this.s.stack.pop();
       ctl.length = depth;
+      // um registro novo, e não uma mudança no antigo, que as memórias já guardadas compartilham
+      this.s.calls[id] = { ...this.s.calls[id], done: true, ret: r,
+        vars: vars.slice(from).map((v) => ({ ...v, values: [...v.values] })) };
       for (const v of vars.splice(from)) {
         this.s.dead.push({ name: v.name, addr: v.addr, end: v.addr + sizeOf(v.type) * v.values.length, fn: n.name });
       }
@@ -1250,9 +1269,13 @@
         this.complete();
         return;
       }
+      if (st.k === 'return' && !st.e) throw new CError('a main devolve int: escreva o valor, como return 0;', st.pos);
       if (!run) this.checkNames(st);
-      else if (st.k === 'return' && ctl.length) {
-        throw new CError('o return dentro de um bloco, if ou laço ainda não é suportado: ele terminaria o programa aqui', st.pos);
+      else if (st.k === 'return') {
+        // o return da main termina o programa: daqui em diante, nada mais é executado
+        const v = this.coerce(this.eval(st.e), INT_T, 'o valor devolvido pela main', st.e.pos);
+        this.s.exit = { v, names: [] }; // names: as variáveis declaradas depois, que não chegam a existir
+        this.exit = v;
       } else {
         this.noteConsts(st);
         this.exec(st);
@@ -1315,7 +1338,8 @@
       if (n.k === 'cast') return n.type;
       if (n.k === 'call') return n.user && this.s.funcs[n.name] ? this.s.funcs[n.name].ret : null;
       if (n.k === 'var') {
-        const all = [...this.scope(), ...this.s.ctl.slice(this.ctlFrom).flatMap((f) => f.names || [])];
+        const all = [...this.scope(), ...(this.s.exit && !this.fn ? this.s.exit.names : []),
+          ...this.s.ctl.slice(this.ctlFrom).flatMap((f) => f.names || [])];
         const v = all.findLast((v) => v.name === n.name);
         return v ? (v.isArray ? pointerTo(v.type) : v.type) : null;
       }
@@ -1358,15 +1382,18 @@
       if (Array.isArray(n)) {
         n.forEach((x) => this.checkNames(x));
       } else if (n.k === 'decl') {
-        const { names } = this.top();
+        // fora de qualquer bloco, só se chega aqui depois do return da main
+        const top = this.top();
+        const names = top ? top.names : this.s.exit.names;
         for (const d of n.decls) {
-          if (names.some((v) => v.name === d.name)) throw new CError(`a variável '${d.name}' já foi declarada`, d.pos);
+          if (names.some((v) => v.name === d.name) || (!top && this.s.vars.some((v) => v.name === d.name))) throw new CError(`a variável '${d.name}' já foi declarada`, d.pos);
           this.checkNames(d.arrayLen);
           names.push({ name: d.name, type: d.type, isArray: d.isArray });
           this.checkNames(d.init);
         }
       } else if (n.k === 'var') {
-        const skipped = this.s.ctl.slice(this.ctlFrom).some((f) => f.names && f.names.some((v) => v.name === n.name));
+        const skipped = [...this.s.ctl.slice(this.ctlFrom).flatMap((f) => f.names || []), ...(this.s.exit && !this.fn ? this.s.exit.names : [])]
+          .some((v) => v.name === n.name);
         if (skipped || n.name === 'NULL' || this.scope().some((v) => v.name === n.name)) return;
         const k = CONSTS[n.name];
         if (!k) this.find(n.name, n.pos); // dá o erro de variável não declarada
@@ -1460,7 +1487,11 @@
       // na tela, a variável de uma função leva o nome dela: soma.x
       const id = (this.fn ? `${this.fn}.` : '') + (hidden ? `${d.name}#${hidden + 1}` : d.name);
       const v = { name: d.name, id, type: d.type, isArray: d.isArray, addr, values: new Array(len).fill(undefined) };
-      if (this.fn) v.fn = this.fn;
+      if (this.fn) {
+        v.fn = this.fn;
+        const c = openCall(this.s);
+        if (c) v.call = c.id;
+      }
       this.s.vars.push(v);
       this.s.nextAddr = addr + es * len;
       this.created.add(id);
@@ -2361,9 +2392,7 @@
       indent = indentOf(state, line);
       ex.run(stmts, state.lines, indent);
       if (found) return pend(); // a chamada foi pulada, mas a função precisa existir
-      const res = success();
-      res.ignored = stmts.length > 0 && stmts.every((s) => s.k === 'return') && !res.skipped;
-      return res;
+      return success();
     } catch (e) {
       if (e instanceof Suspend && found) {
         ex.endVisit(true);
