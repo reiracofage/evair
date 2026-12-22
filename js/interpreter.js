@@ -832,7 +832,9 @@
    *            blocos da escrita, que só confere a sintaxe e os nomes (nada roda nela)
    *   order:   os nomes das funções, na ordem do arquivo: uma função nova fica logo acima de quem a chamou
    *   stack:   as chamadas em andamento, para a tela separar as variáveis de cada função
-   * Recursão não é permitida.
+   * Uma função pode chamar a si mesma (recursão), até enquanto é escrita: a chamada roda o que já foi
+   * escrito dela. Por isso o caso base precisa vir antes da chamada recursiva, ou a recursão não para
+   * e passa de MAX_DEPTH chamadas em andamento.
    */
 
   const countArgs = (k) => (k === 0 ? 'nenhum argumento' : k === 1 ? '1 argumento' : `${k} argumentos`);
@@ -861,10 +863,6 @@
         const { name } = n;
         if (ctx.vars.has(name)) throw new CError(`'${name}' é uma variável, não uma função`, n.pos);
         if (name === 'main') throw new CError('a main não pode ser chamada pelo programa', n.pos);
-        if (name === ctx.fn) throw new CError(`a função ${name} chamaria a si mesma: recursão ainda não é permitida`, n.pos);
-        if (ctx.writing.includes(name)) {
-          throw new CError(`recursão ainda não é permitida: ${name} ainda está sendo escrita, e esta chamada voltaria para ela`, n.pos);
-        }
         if (funcs[name]) {
           checkArgs(funcs[name], n);
         } else {
@@ -889,13 +887,13 @@
     const types = ex.waits && ex.callTo === n.name ? ex.waitArgs : null;
     const taken = new Set();
     const params = n.args.map((a, i) => {
-      const v = a.k === 'var' && ex.s.vars.findLast((x) => x.name === a.name);
       let name = a.k === 'var' ? a.name : a.k === 'unary' && a.op === '&' && a.e.k === 'var' ? `p${a.e.name}` : null;
       for (let k = 0; !name || taken.has(name); k++) name = 'abcdefgh'[k % 8] + (k >= 8 ? Math.floor(k / 8) : '');
       taken.add(name);
       const t = types ? types[i] : INT_T;
       const base = (t.unsigned ? 'unsigned ' : '') + t.base;
-      return v && v.isArray ? `${base} ${'*'.repeat(t.ptr - 1)}${name}[]` : `${base} ${'*'.repeat(t.ptr)}${name}`;
+      // um array chega como ponteiro: a sugestão é int *v, e não int v[] (que também é aceito)
+      return `${base} ${'*'.repeat(t.ptr)}${name}`;
     });
     const ret = bool ? 'bool' : found.used ? 'int' : 'void';
     return { name: n.name, argc: n.args.length, used: found.used, bool, hint: `${ret} ${n.name}(${params.join(', ')}) {` };
@@ -927,6 +925,8 @@
 
   /** Quantas voltas um while pode dar, cada vez que o programa chega nele. */
   const MAX_LAPS = 20;
+  /** Quantas chamadas de função podem estar em andamento ao mesmo tempo: protege da recursão sem fim. */
+  const MAX_DEPTH = 10;
   /** Proteção para laços aninhados: quantos passos uma linha digitada pode executar ao todo. */
   const MAX_VISITS = 5000;
 
@@ -1131,8 +1131,10 @@
     callUser(n) {
       const f = this.s.funcs[n.name];
       const caller = this.fn || 'main';
-      if (n.name === 'main' || n.name === this.fn || this.calls.includes(n.name)) {
-        throw new CError(`recursão ainda não é permitida: ${n.name} já está em execução`, n.pos);
+      if (this.calls.length >= MAX_DEPTH) {
+        throw new CError(this.calls.includes(n.name)
+          ? `a recursão de ${n.name} passou de ${MAX_DEPTH} chamadas em andamento: confira se o caso base vem antes da chamada recursiva e se ele é alcançado`
+          : `o programa passou de ${MAX_DEPTH} chamadas de função em andamento`, n.pos);
       }
       const args = n.args.map((a) => this.eval(a));
       this.callTo = n.name;
@@ -1484,8 +1486,13 @@
       const es = sizeOf(d.type);
       const addr = Math.ceil(this.s.nextAddr / es) * es; // alinhamento
       const hidden = this.scope().filter((v) => v.name === d.name).length;
-      // na tela, a variável de uma função leva o nome dela: soma.x
-      const id = (this.fn ? `${this.fn}.` : '') + (hidden ? `${d.name}#${hidden + 1}` : d.name);
+      // na tela, a variável de uma função leva o nome dela: soma.x; na recursão, o nível também: fat@2.n
+      let fnId = this.fn;
+      if (fnId) {
+        const level = this.s.calls.filter((c) => !c.done && c.fn === fnId).length;
+        if (level > 1) fnId += `@${level}`;
+      }
+      const id = (fnId ? `${fnId}.` : '') + (hidden ? `${d.name}#${hidden + 1}` : d.name);
       const v = { name: d.name, id, type: d.type, isArray: d.isArray, addr, values: new Array(len).fill(undefined) };
       if (this.fn) {
         v.fn = this.fn;
@@ -1543,7 +1550,9 @@
         if (isPtr(i.t) || isFloatT(i.t)) throw new CError('o índice precisa ser um inteiro', n.pos);
         const start = this.deref(base.v, base.t, n.pos);
         const idx = start.idx + i.v;
-        if (idx < 0 || idx >= start.v.values.length) {
+        // &v[n] num array de n posições é o endereço logo depois do fim: vale formar, como v + n, mas não ler
+        const end = forAddress ? start.v.values.length + 1 : start.v.values.length;
+        if (idx < 0 || idx >= end) {
           const range = start.v.isArray ? ` (índices válidos: 0 a ${start.v.values.length - 1})` : '';
           throw new CError(`índice ${i.v} fora dos limites de ${start.v.name}${range}`, n.pos);
         }

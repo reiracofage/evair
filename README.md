@@ -47,10 +47,11 @@ Abra https://reiracofage.github.io/evair/ ou, com uma cópia do projeto, o `inde
   - uma função pode chamar outra que ainda não existe: a nova é escrita logo acima dela, e depois a digitação volta para a de antes
   - **◀ / ▶** entram na função e voltam para quem a chamou. A nota ao lado do cabeçalho diz quem chamou, e a do `return`, o valor devolvido
   - na memória, cada função em execução tem o seu quadro, acima do da `main`, como na pilha de chamadas. Quando ela termina, o quadro some. Uma função só enxerga as próprias variáveis: usar uma variável da `main` dá erro explicado
-  - parâmetros de tipos simples, ponteiros (`void troca(int *p, int *q)`) e arrays (`int soma(int v[], int n)`); funções `void` ou que devolvem um valor
+  - parâmetros de tipos simples, ponteiros (`void troca(int *p, int *q)`) e arrays (`int soma(int *v, int n)`, ou `int v[]`); funções `void` ou que devolvem um valor
   - um `return` no meio da função, como em `if (a > b) return a;`, termina a chamada: as linhas seguintes da função ficam como "não executada"
   - o botão ao lado de Reposicionar, com o desenho de uma pilha e o de um bloco de montar (o do modo atual fica destacado), ou Ctrl+B, troca a memória do modo pilha (o padrão) para o modo blocos, como nos desenhos de aula: cada chamada é um bloco com três partes, a chamada (`soma(2, 3)`), a execução (as variáveis dela) e o retorno (o valor devolvido). A chamada feita de dentro de uma função aparece dentro do bloco dela, e, quando termina, o bloco não some: fica apagado, com as variáveis como estavam no fim
-  - recursão ainda não é permitida, e só se cria uma função chamando-a: digitar um cabeçalho solto dá erro. Uma linha pode chamar só uma função nova por vez
+  - recursão: uma função pode chamar a si mesma (como `fat(n - 1)` dentro de `fat`), ou chamar outra que a chama de volta. A chamada recursiva roda o que já foi escrito da função, por isso o caso base precisa vir antes dela: sem ele, a recursão não para e dá erro ao passar de 10 chamadas em andamento. Cada chamada tem o seu quadro, ou o seu bloco, com as próprias variáveis
+  - só se cria uma função chamando-a: digitar um cabeçalho solto dá erro. Uma linha pode chamar só uma função nova por vez
 - estouro de inteiros (`char c = 200;` vira -56)
 - saída com `printf`, `puts` e `putchar`, no painel "Entrada/Saída" abaixo da memória, que só aparece depois que algo é impresso ou lido. A saída aparece na cor do texto, e um cursor mostra onde entra o próximo texto
   - `printf` aceita `%d %i %u %o %x %X %c %s %f %e %g %p %%`, com largura, precisão, flags (`-+ 0#`), `*` e os modificadores `hh h l ll z`

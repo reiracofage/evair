@@ -594,12 +594,15 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 .call-head { border-bottom: 1px solid var(--line); }
 .call-ret { border-top: 1px solid var(--line); min-height: 30px; }
 .call-head code { color: var(--fn); font: 600 13px var(--mono); }
-.call-ret code { color: var(--text); font: 600 14px var(--mono); }
+.call-ret code { color: var(--text); font: 600 14px var(--mono); white-space: pre; }
+.call-ret .call-ret-fn { color: var(--fn); }
 .call-ret span { font-style: italic; }
 /* entre fileiras de variáveis, espaço para as setas passarem por baixo; antes de um bloco, menos */
 .call-body { display: flex; flex-direction: column; gap: 16px; padding: 14px 18px; }
 /* as variáveis entre duas chamadas; embaixo, espaço para as setas passarem */
 .call-seg { gap: 44px 36px; padding-bottom: 22px; }
+/* das variáveis até o bloco da próxima chamada: metade dos 38px (22 do trecho + 16 do espaço entre eles) */
+.call-seg + .call { margin-top: -19px; }
 
 .frame-empty { margin: 0; color: var(--faint); font: italic 12px var(--sans); }
 

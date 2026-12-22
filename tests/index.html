@@ -922,7 +922,7 @@
       },
       'função com vetor e laço'() {
         const pre = ['int v[3] = {1, 2, 3};', 'int s = soma(v, 3);'];
-        eq(run(pre).state.pending.call.hint, 'int soma(int v[], int a) {');
+        eq(run(pre).state.pending.call.hint, 'int soma(int *v, int a) {');
         const { state } = run([...pre, 'int soma(int v[], int n) {', 'int t = 0, i = 0;', 'while (i < n) {', 't += v[i];', 'i++;', '}', 'return t;', '}']);
         eq(val(state, 's'), 6);
         eq(state.vars.length, 2);
@@ -993,6 +993,47 @@
         eq(C.writing(st).fn, 'f');
         eq(C.writing(run(['int y = 2;']).state), null);
       },
+      'recursão: fatorial'() {
+        const pre = ['int r = fat(4);', 'int fat(int n) {', 'if (n == 0) return 1;'];
+        // enquanto a função é escrita, a chamada recursiva roda o que já existe dela
+        let { state, last } = run([...pre, 'int x = fat(n - 1);']);
+        eq(state.calls.filter((c) => !c.done).map((c) => c.args[0].v).join(), '4,3,2,1');
+        // cada nível tem o seu x: fat(1) chegou ao fim do que foi escrito, e a execução para nele
+        eq(state.vars.filter((v) => v.name === 'x').map((v) => v.id).join(), 'fat.x,fat@2.x,fat@3.x,fat@4.x');
+        eq(state.vars.filter((v) => v.name === 'x').map((v) => v.values[0]).join(), ',,,1');
+        ({ state, last } = run([...pre, 'int x = fat(n - 1);', 'return n * x;', '}']));
+        eq(val(state, 'r'), 24);
+        eq(state.calls.length, 5);
+        eq(state.calls.map((c) => c.parent).join(), ',0,1,2,3');
+        eq(state.calls.map((c) => c.ret.v).join(), '24,6,2,1,1');
+        // os ids de cada nível são diferentes, para a tela separar os quadros
+        const ids = [];
+        for (const v of last.trace) for (const x of v.state.vars) ids.push(x.id);
+        eq([...new Set(ids)].filter((x) => x.endsWith('.n')).join(), 'fat.n,fat@2.n,fat@3.n,fat@4.n,fat@5.n');
+      },
+      'recursão com &v[1] e com v + 1'() {
+        for (const next of ['&v[1]', 'v + 1']) {
+          const { state } = run(['int a[3] = {1, 2, 3};', 'int s = soma(a, 3);', 'int soma(int *v, int n) {', 'if (n == 0) return 0;',
+            `return v[0] + soma(${next}, n - 1);`, '}']);
+          eq(val(state, 's'), 6);
+        }
+        // o endereço logo depois do fim pode ser formado, mas não lido
+        const { state } = run(['int a[2] = {1, 2};', 'int *p = &a[2];']);
+        eq(val(state, 'p'), state.vars[0].addr + 8);
+        fails(['int a[2] = {1, 2};'], 'int *p = &a[3];', 'fora dos limites');
+        fails(['int a[2] = {1, 2};', 'int *p = &a[2];'], 'int x = *p;'); // ali está o próprio p, que não é int
+      },
+      'recursão: fibonacci, hanoi e recursão mútua'() {
+        let { state } = run(['int f = fib(6);', 'int fib(int n) {', 'if (n == 0 || n == 1) return n;', 'return fib(n - 1) + fib(n - 2);', '}']);
+        eq(val(state, 'f'), 8);
+        eq(state.calls.length, 25);
+        ({ state } = run(["hanoi(3, 'A', 'B', 'C');", 'void hanoi(int n, char orig, char aux, char dest) {', 'if (n == 0) return;',
+          'hanoi(n - 1, orig, dest, aux);', 'printf("%c>%c ", orig, dest);', 'hanoi(n - 1, aux, orig, dest);', '}']));
+        eq(state.out, 'A>C A>B C>B A>C B>A B>C A>C ');
+        ({ state } = run(['#include <stdbool.h>', 'bool p = par(5);', 'bool par(int n) {', 'if (n == 0) return true;', 'return impar(n - 1);',
+          'bool impar(int n) {', 'if (n == 0) return false;', 'return par(n - 1);', '}', '}']));
+        eq(val(state, 'p'), 0);
+      },
       'erros de funções'() {
         const f1 = ['int x = f(1);'];
         fails(f1, 'int g(int n) {', 'pede a função f');
@@ -1000,8 +1041,10 @@
         fails(f1, 'void f(int a) {', 'não pode ser void');
         fails(f1, 'x = 2;', 'cabeçalho');
         fails(f1, 'int f(int a);', 'protótipo');
-        fails([...f1, 'int f(int n) {'], 'return f(n);', 'recursão');
-        fails([...f1, 'int f(int n) {', 'return g(n);', 'int g(int n) {'], 'return f(n);', 'recursão');
+        // sem caso base, ou com ele depois da chamada, a recursão não para
+        fails([...f1, 'int f(int n) {'], 'return f(n);', 'passou de 10 chamadas');
+        fails([...f1, 'int f(int n) {', 'return g(n);', 'int g(int n) {'], 'return f(n);', 'passou de 10 chamadas');
+        fails([...f1, 'int f(int n) {'], 'int y = f(n - 1);', 'caso base');
         fails(['int a = 1;', ...f1, 'int f(int n) {'], 'return a;', 'é da main');
         fails([...f1, 'int f(int n) {', 'n++;'], '}', 'sem return');
         fails(['f(1);', 'void f(int n) {'], 'return n;', 'é void');

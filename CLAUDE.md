@@ -46,7 +46,7 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
     já foi escrita (`Suspend`). Por isso as linhas desse grupo têm `group` no resultado, e só o `trace` da
     última vale na linha do tempo. A entrada do `scanf` de cada linha do grupo fica em `pending.inputs`, e a
     visita que a leu tem o `owner` da linha que a recebeu.
-  - Numa chamada (`callUser`), as variáveis da função ganham `fn` e o id `soma.x`, e `find` só enxerga as
+  - Numa chamada (`callUser`), as variáveis da função ganham `fn` e o id `soma.x` (`soma@2.x` no 2º nível da recursão), e `find` só enxerga as
     do quadro atual (`frameFrom`). O `return` lança `Return`, que `callUser` pega.
   - `calls` registra cada chamada, para o modo blocos: `{ id, fn, args, parent, at, ret, done, vars }`. `parent` é
     o id da chamada de dentro da qual ela foi feita (null na main), `at` é o `nextAddr` no início dela (para
@@ -103,20 +103,29 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   não ser void se o valor é usado, devolver bool se é condição). Digitar um cabeçalho solto dá erro.
 - A função roda enquanto é escrita, com os valores da chamada; um `return` no meio dela termina a chamada,
   e as linhas seguintes ficam "não executada". Ao fechar a função com `}`, a linha pendente termina.
-  Recursão é proibida, e uma linha só pode chamar uma função nova. Desfazer tira uma linha por vez.
+  Uma linha só pode chamar uma função nova. Desfazer tira uma linha por vez.
+- Recursão (direta ou mútua) é permitida, até enquanto a função é escrita: a chamada recursiva roda o que já
+  existe da função, e a execução para (`Suspend`) na chamada mais funda que chega ao fim do que foi escrito.
+  Por isso o caso base precisa vir antes da chamada. `MAX_DEPTH` (10 chamadas em andamento) dá erro
+  explicado para a recursão sem fim. Na recursão, o id das variáveis leva o nível: `fat.n`, `fat@2.n`...
+  No modo pilha, os quadros são por chamada (`v.call`), e não por nome de função. O título de cada quadro
+  mostra a chamada com os argumentos (`fat(3)`), e o status: "em execução" no de cima, e "esperando fat"
+  nos de baixo, a main inclusive.
 - Na memória, com funções no programa, cada chamada em andamento tem um quadro, acima do da main, e as
   variáveis só são arrastadas dentro do quadro delas. Os endereços de um quadro que terminou não são
   reaproveitados, como os de um bloco.
 - A memória tem dois modos, trocados pelo botão ao lado de "Reposicionar" (`#blocks`, com o desenho de uma pilha e o de um bloco; o do modo atual fica destacado; atalho Ctrl+B, de qualquer lugar da página): pilha (o padrão, os
   quadros acima) e blocos, como nos desenhos de aula. No modo blocos, cada chamada é um bloco com a chamada
-  (`soma(2, 3)`), a execução e o retorno ("em execução", "esperando f", o valor devolvido ou "terminou"); a
+  (`soma(2, 3)`), a execução e o retorno ("em execução", "esperando f", a chamada e o valor devolvido, como `fat(3) = 6`, ou "terminou"); a
   chamada feita de dentro de outra fica dentro do bloco dela, entre as variáveis, na ordem dos endereços. O
   bloco de uma chamada que terminou fica, apagado, com as variáveis do fim, sem setas nem destaques. Sem
   funções no programa, os dois modos são iguais. As posições arrastadas são separadas por modo e por chamada.
+  A cada desenho, a rolagem desce sozinha até o fim do bloco em execução, ou o último item da main
+  (`followBlocks`); entre um desenho e outro, o usuário rola livremente.
   As variáveis entre dois blocos formam um trecho (`.call-seg`), e só são arrastadas dentro dele: a que
   nasceu depois de uma chamada nunca sobe acima do bloco dela, e a que nasceu antes nunca desce abaixo.
 - Na linha do tempo, ◀ ▶ entram na função (nota "chamada pela main" no cabeçalho) e voltam para quem
-  chamou (nota "devolve 5 para a main" no return).
+  chamou (nota "retorna 5 para a main" no return).
 - `bool` é estrito: só aceita `true`, `false`, 0 ou 1. Converter outro valor exige cast explícito.
 - O buffer do stdin funciona como no C (sobra o `'\n'` depois de um `%d`, por exemplo), e a
   interface mostra o que sobrou nele.

@@ -28,6 +28,7 @@
     forward: $('#forward'),
     closing: $('#closing'),
     blocks: $('#blocks'),
+    memory: $('#memory'),
   };
 
   // Campo onde se digita a entrada do scanf, dentro do terminal.
@@ -167,7 +168,7 @@
     if (lap) notes.push(`${lap}ª volta`);
     if (waits) notes.push(`${calls} ainda não existe: escreva-a acima`);
     else if (calls) notes.push(`chama ${calls}`);
-    if (ret) notes.push(`devolve ${C.formatValue(state, ret.v, ret.t).text} para ${fnLabel(backTo)}`);
+    if (ret) notes.push(`retorna ${C.formatValue(state, ret.v, ret.t).text} para ${fnLabel(backTo)}`);
     else if (backTo) notes.push(`volta para ${fnLabel(backTo)}`);
     if (exit !== null && exit !== undefined) notes.push(`fim do programa: a main devolve ${exit}`);
     return notes.join(' · ');
@@ -800,6 +801,7 @@
     if (framed && blocks) renderBlocks(st);
     else renderStack(st, framed);
     applyPositions();
+    if (framed && blocks) followBlocks();
 
     els.arrange.disabled = positions.size === 0;
     drawArrows();
@@ -812,25 +814,31 @@
    * chamada por último fica em cima, e o da main, embaixo. Quando a função termina, o quadro some.
    */
   function renderStack(st, framed) {
-    const names = ['main', ...st.stack];
-    const boxes = new Map(names.map((fn, k) => {
+    // um quadro por chamada em andamento: na recursão, a mesma função tem vários
+    const live = st.calls.filter((c) => !c.done);
+    const frames = [{ key: 'main', fn: 'main', label: 'main' }, ...live.map((c) => ({ key: c.id, fn: c.fn, label: callLabel(st, c) }))];
+    const boxes = new Map(frames.map(({ key, fn, label }, k) => {
       const frame = el('section', framed ? 'frame' : 'frame bare');
-      if (k === names.length - 1 && names.length > 1) frame.classList.add('is-running');
+      const top = k === frames.length - 1;
+      if (top && frames.length > 1) frame.classList.add('is-running');
       const cells = el('div', 'frame-cells');
       if (framed) {
         const head = el('div', 'frame-head');
-        head.append(el('code', null, fn), el('span', null, fn === 'main' ? '' : 'em execução'));
+        // a função de cima roda; as de baixo esperam a que elas chamaram
+        const status = top ? (fn === 'main' ? '' : 'em execução') : `esperando ${frames[k + 1].fn}`;
+        head.append(el('code', null, label), el('span', null, status));
         head.title = `Variáveis de ${fn === 'main' ? 'main' : `${fn}: somem quando ela termina`}`;
         frame.append(head);
       }
       frame.append(cells);
       els.cells.prepend(frame);
-      return [fn, cells];
+      return [key, cells];
     }));
-    for (const [fn, cells] of boxes) {
-      if (framed && !st.vars.some((v) => (v.fn || 'main') === fn)) cells.append(el('p', 'frame-empty', 'sem variáveis'));
+    const keyOf = (v) => (v.call === undefined ? 'main' : v.call);
+    for (const [key, cells] of boxes) {
+      if (framed && !st.vars.some((v) => keyOf(v) === key)) cells.append(el('p', 'frame-empty', 'sem variáveis'));
     }
-    for (const v of st.vars) (boxes.get(v.fn || 'main') || boxes.get('main')).append(varBox(st, v, v.id, true));
+    for (const v of st.vars) (boxes.get(keyOf(v)) || boxes.get('main')).append(varBox(st, v, v.id, true));
   }
 
   /**
@@ -848,8 +856,7 @@
       if (c ? c.id === running : running === null) box.classList.add('is-running');
       const head = el('div', 'call-head');
       if (c) {
-        const args = c.args.map((a) => C.formatValue(st, a.v, a.t).text).join(', ');
-        head.append(el('code', null, `${c.fn}(${args})`));
+        head.append(el('code', null, callLabel(st, c)));
         const by = c.parent === null ? 'main' : st.calls[c.parent].fn;
         head.title = `Chamada por ${by}`;
       } else {
@@ -878,7 +885,10 @@
       box.append(head, body);
       if (c) {
         const ret = el('div', 'call-ret');
-        if (c.done && c.ret) ret.append(el('code', null, C.formatValue(st, c.ret.v, c.ret.t).text));
+        if (c.done && c.ret) {
+          // a chamada e o valor que ela devolveu: fat(3) = 6
+          ret.append(el('code', 'call-ret-fn', callLabel(st, c)), el('code', null, ` = ${C.formatValue(st, c.ret.v, c.ret.t).text}`));
+        }
         else if (c.done) ret.append(el('span', null, 'terminou'));
         else if (c.id === running) ret.append(el('span', null, 'em execução'));
         else ret.append(el('span', null, `esperando ${live[live.findIndex((d) => d.id === c.id) + 1].fn}`));
@@ -889,6 +899,27 @@
     };
     els.cells.append(block(null));
   }
+
+  /**
+   * No modo blocos, o desenho cresce para baixo: a rolagem desce sozinha até o que acabou de
+   * acontecer, o fim do bloco em execução (na main, o último item dela). Só a cada desenho novo:
+   * entre um e outro, o usuário rola para onde quiser.
+   */
+  function followBlocks() {
+    const running = els.cells.querySelector('.call.is-running');
+    if (!running) return;
+    const isMain = !running.querySelector(':scope > .call-ret');
+    const target = isMain ? running.querySelector(':scope > .call-body > :last-child') : running;
+    if (!target) return;
+    const PAD = 24;
+    const r = target.getBoundingClientRect();
+    const view = els.memory.getBoundingClientRect();
+    if (r.bottom > view.bottom - PAD) els.memory.scrollTop += r.bottom - view.bottom + PAD;
+    else if (r.bottom < view.top + PAD) els.memory.scrollTop -= view.top + PAD - r.bottom;
+  }
+
+  /** A chamada, com os valores dos argumentos: soma(2, 3). */
+  const callLabel = (st, c) => `${c.fn}(${c.args.map((a) => C.formatValue(st, a.v, a.t).text).join(', ')})`;
 
   /**
    * A caixa de uma variável. key identifica a caixa para o arraste; live diz se ela pode mostrar o
