@@ -108,8 +108,11 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   existe da função, e a execução para (`Suspend`) na chamada mais funda que chega ao fim do que foi escrito.
   Por isso o caso base precisa vir antes da chamada. `MAX_DEPTH` (10 chamadas em andamento) dá erro
   explicado para a recursão sem fim. Na recursão, o id das variáveis leva o nível: `fat.n`, `fat@2.n`...
-  No modo pilha, os quadros são por chamada (`v.call`), e não por nome de função. O título de cada quadro
-  mostra a chamada com os argumentos (`fat(3)`), e o status: "em execução" no de cima, e "esperando fat"
+  No modo pilha, os quadros são por chamada (`v.call`), e não por nome de função. O título de cada quadro,
+  e também o de cada bloco no modo blocos, é a chamada com as caixas dos parâmetros entre os parênteses
+  (`fat( [n] )`, `callHead`): os parâmetros são as primeiras variáveis da chamada, não são arrastados, têm o nome à
+  esquerda da caixa (`n = [3]`), com a caixa na metade do tamanho, e não mostram a linha de baixo (tipo, endereço e tamanho).
+  No modo pilha, depois do título vem o status: "em execução" no de cima, e "esperando fat"
   nos de baixo, a main inclusive.
 - Na memória, com funções no programa, cada chamada em andamento tem um quadro, acima do da main, e as
   variáveis só são arrastadas dentro do quadro delas. Os endereços de um quadro que terminou não são

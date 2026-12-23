@@ -551,7 +551,7 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 
 .frame-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
   margin-bottom: 14px;
   font: 12px var(--sans);
@@ -591,7 +591,7 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
   color: var(--muted);
 }
 
-.call-head { border-bottom: 1px solid var(--line); }
+.call-head { border-bottom: 1px solid var(--line); padding: 10px 14px; }
 .call-ret { border-top: 1px solid var(--line); min-height: 30px; }
 .call-head code { color: var(--fn); font: 600 13px var(--mono); }
 .call-ret code { color: var(--text); font: 600 14px var(--mono); white-space: pre; }
@@ -603,6 +603,23 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 .call-seg { gap: 44px 36px; padding-bottom: 22px; }
 /* das variáveis até o bloco da próxima chamada: metade dos 38px (22 do trecho + 16 do espaço entre eles) */
 .call-seg + .call { margin-top: -19px; }
+
+/* o título de uma chamada: fat( [n] ), com as caixas dos parâmetros */
+.params { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.params .call-name { color: var(--fn); font: 600 15px var(--mono); }
+.params .paren { color: var(--muted); font: 300 22px/1 var(--mono); }
+.params .paren + .var { margin-left: 4px; }
+.var.is-param { cursor: default; }
+.var.is-param .var-meta { display: none; } /* tipo, endereço e tamanho só nas outras variáveis */
+.var.is-param { flex-direction: row; align-items: center; gap: 8px; } /* o nome à esquerda da caixa: n = [3] */
+.var.is-param .var-name::after { content: ' ='; color: var(--muted); font-weight: 400; }
+/* a caixa do parâmetro tem metade do tamanho das outras */
+.var.is-param .cell { min-width: 34px; min-height: 26px; padding: 3px 6px; border-radius: 5px; }
+.var.is-param .cell .val { font-size: 13px; }
+.var.is-param .cell.is-ptr .val { font-size: 10px; }
+.var.is-param .cell .sub { font-size: 8px; }
+.call.is-done > .call-head .var { opacity: 0.4; }
+.call.is-done > .call-head .cell { border-style: dashed; }
 
 .frame-empty { margin: 0; color: var(--faint); font: italic 12px var(--sans); }
 
@@ -694,8 +711,8 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 
 .is-array .var-meta { margin-top: 18px; }
 
-.cell.is-pointer { border-color: var(--pointer); }
-.cell.is-pointer .val { font-size: 13px; color: var(--pointer); }
+.cell.is-ptr { border-color: var(--pointer); }
+.cell.is-ptr .val { font-size: 13px; color: var(--pointer); }
 
 .cell.is-garbage .val { color: var(--com); }
 .cell.is-garbage { border-style: dashed; }

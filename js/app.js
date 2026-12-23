@@ -816,8 +816,9 @@
   function renderStack(st, framed) {
     // um quadro por chamada em andamento: na recursão, a mesma função tem vários
     const live = st.calls.filter((c) => !c.done);
-    const frames = [{ key: 'main', fn: 'main', label: 'main' }, ...live.map((c) => ({ key: c.id, fn: c.fn, label: callLabel(st, c) }))];
-    const boxes = new Map(frames.map(({ key, fn, label }, k) => {
+    const frames = [{ key: 'main', fn: 'main', call: null }, ...live.map((c) => ({ key: c.id, fn: c.fn, call: c }))];
+    const params = new Set(); // as variáveis que ficam no título, e não no quadro
+    const boxes = new Map(frames.map(({ key, fn, call }, k) => {
       const frame = el('section', framed ? 'frame' : 'frame bare');
       const top = k === frames.length - 1;
       if (top && frames.length > 1) frame.classList.add('is-running');
@@ -826,7 +827,14 @@
         const head = el('div', 'frame-head');
         // a função de cima roda; as de baixo esperam a que elas chamaram
         const status = top ? (fn === 'main' ? '' : 'em execução') : `esperando ${frames[k + 1].fn}`;
-        head.append(el('code', null, label), el('span', null, status));
+        if (call) {
+          const own = paramsOf(st.vars.filter((v) => v.call === call.id), call);
+          own.forEach((v) => params.add(v));
+          head.append(callHead(st, call, own, (v) => v.id, true));
+        } else {
+          head.append(el('code', null, 'main'));
+        }
+        head.append(el('span', null, status));
         head.title = `Variáveis de ${fn === 'main' ? 'main' : `${fn}: somem quando ela termina`}`;
         frame.append(head);
       }
@@ -836,9 +844,9 @@
     }));
     const keyOf = (v) => (v.call === undefined ? 'main' : v.call);
     for (const [key, cells] of boxes) {
-      if (framed && !st.vars.some((v) => keyOf(v) === key)) cells.append(el('p', 'frame-empty', 'sem variáveis'));
+      if (framed && !st.vars.some((v) => keyOf(v) === key && !params.has(v)) && !frames.find((f) => f.key === key).call?.args.length) cells.append(el('p', 'frame-empty', 'sem variáveis'));
     }
-    for (const v of st.vars) (boxes.get(keyOf(v)) || boxes.get('main')).append(varBox(st, v, v.id, true));
+    for (const v of st.vars) if (!params.has(v)) (boxes.get(keyOf(v)) || boxes.get('main')).append(varBox(st, v, v.id, true));
   }
 
   /**
@@ -855,21 +863,24 @@
       if (c && c.done) box.classList.add('is-done');
       if (c ? c.id === running : running === null) box.classList.add('is-running');
       const head = el('div', 'call-head');
+      // as variáveis e as chamadas, na ordem em que apareceram: os endereços só crescem
+      const all = c && c.done ? c.vars : st.vars.filter((v) => (c ? v.call === c.id : v.call === undefined));
+      const own = c ? paramsOf(all, c) : [];
+      const keyFor = (v) => `${c ? c.id : 'main'}:${v.id}`;
       if (c) {
-        head.append(el('code', null, callLabel(st, c)));
+        head.append(callHead(st, c, own, keyFor, !c.done));
         const by = c.parent === null ? 'main' : st.calls[c.parent].fn;
         head.title = `Chamada por ${by}`;
       } else {
         head.append(el('code', null, 'main()'));
       }
       const body = el('div', 'call-body');
-      // as variáveis e as chamadas, na ordem em que apareceram: os endereços só crescem
-      const vars = c && c.done ? c.vars : st.vars.filter((v) => (c ? v.call === c.id : v.call === undefined));
+      const vars = all.slice(own.length);
       const items = [
-        ...vars.map((v) => ({ at: v.addr, k: 1, node: () => varBox(st, v, `${c ? c.id : 'main'}:${v.id}`, !(c && c.done)) })),
+        ...vars.map((v) => ({ at: v.addr, k: 1, node: () => varBox(st, v, keyFor(v), !(c && c.done)) })),
         ...st.calls.filter((d) => d.parent === (c ? c.id : null)).map((d) => ({ at: d.at, k: 0, node: () => block(d) })),
       ].sort((x, y) => x.at - y.at || x.k - y.k);
-      if (!items.length) body.append(el('p', 'frame-empty', 'sem variáveis'));
+      if (!items.length && !own.length) body.append(el('p', 'frame-empty', 'sem variáveis'));
       // As variáveis entre duas chamadas formam um trecho, e só são arrastadas dentro dele: as que
       // nasceram antes de uma chamada ficam acima do bloco dela, e as que nasceram depois, abaixo.
       let seg = null;
@@ -918,6 +929,27 @@
     else if (r.bottom < view.top + PAD) els.memory.scrollTop -= view.top + PAD - r.bottom;
   }
 
+  /** Os parâmetros da chamada c, entre as variáveis dela: são as primeiras declaradas. */
+  const paramsOf = (vars, c) => vars.slice(0, c.args.length);
+
+  /**
+   * O título de uma chamada: o nome da função e, entre parênteses, as caixas dos parâmetros, no lugar
+   * dos valores escritos: fat( [n] ). As caixas são as das variáveis, mas não são arrastadas.
+   */
+  function callHead(st, c, params, keyFor, live) {
+    const wrap = el('div', 'params');
+    wrap.append(el('code', 'call-name', c.fn), el('span', 'paren', '('));
+    params.forEach((v, i) => {
+      if (i) wrap.append(el('span', 'paren', ','));
+      const box = varBox(st, v, keyFor(v), live);
+      box.classList.add('is-param');
+      box.title = `Parâmetro de ${c.fn}`;
+      wrap.append(box);
+    });
+    wrap.append(el('span', 'paren', ')'));
+    return wrap;
+  }
+
   /** A chamada, com os valores dos argumentos: soma(2, 3). */
   const callLabel = (st, c) => `${c.fn}(${c.args.map((a) => C.formatValue(st, a.v, a.t).text).join(', ')})`;
 
@@ -949,7 +981,8 @@
       }
       if (f.sub) cell.append(el('span', 'sub', f.sub));
       if (v.type.ptr && val) {
-        if (live) cell.classList.add('is-pointer');
+        cell.classList.add('is-ptr'); // a cor e o tamanho de ponteiro valem também num bloco que terminou
+        if (live) cell.classList.add('is-pointer'); // só destas saem setas
         cell.dataset.target = val;
         cell.append(el('span', 'sub', f.target ? '→ ' + f.target : '→ ?'));
       }
@@ -1051,7 +1084,7 @@
 
   els.cells.addEventListener('pointerdown', (e) => {
     const box = e.target.closest('.var');
-    if (!box || e.button !== 0) return;
+    if (!box || e.button !== 0 || box.classList.contains('is-param')) return; // os parâmetros ficam no título
     e.preventDefault();
     if (!positions.has(box.dataset.name)) pinAll(box.parentElement);
     const pos = positions.get(box.dataset.name);
