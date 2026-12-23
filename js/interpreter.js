@@ -1156,9 +1156,10 @@
       const f = this.s.funcs[n.name];
       const caller = this.fn || 'main';
       if (this.calls.length >= MAX_DEPTH) {
-        throw new CError(this.calls.includes(n.name)
-          ? `a recursão de ${n.name} passou de ${MAX_DEPTH} chamadas em andamento: confira se o caso base vem antes da chamada recursiva e se ele é alcançado`
-          : `o programa passou de ${MAX_DEPTH} chamadas de função em andamento`, n.pos);
+        if (!this.calls.includes(n.name)) throw new CError(`o programa passou de ${MAX_DEPTH} chamadas de função em andamento`, n.pos);
+        const err = new CError(`a recursão de ${n.name} passou de ${MAX_DEPTH} chamadas em andamento: confira se o caso base vem antes da chamada recursiva e se ele é alcançado`, n.pos);
+        err.deep = true; // a memória deste momento, com as chamadas abertas, vai junto com o erro, para a tela
+        throw err;
       }
       const args = n.args.map((a) => this.eval(a));
       this.callTo = n.name;
@@ -2381,7 +2382,8 @@
    *              typed: as linhas de entrada lidas na visita, a partir da typedAt-ésima de input
    *            input: o que foi lido da entrada dada
    * Falta entrada: { ok: false, needInput: true, state: estado parcial, só para mostrar o terminal }
-   * Erro:    { ok: false, error: mensagem, col, line, lap? }, em que line pode ser uma linha anterior, repetida por um laço
+   * Erro:    { ok: false, error: mensagem, col, line, lap?, deepState? }, em que line pode ser uma linha anterior, repetida por um laço
+   *          deepState: na recursão que passa de MAX_DEPTH, a memória naquele momento, com as chamadas abertas
    */
   function runLine(state, line, input = '') {
     const trimmed = line.trim();
@@ -2437,7 +2439,7 @@
       const loop = next.ctl.findLast((f) => f.k === 'while');
       const lap = ex.testing === null ? loop && loop.lap : ex.testing;
       if (where.line !== state.lines && lap) where.lap = lap;
-      if (e instanceof CError) return { ok: false, error: e.message, col: e.col, ...where };
+      if (e instanceof CError) return { ok: false, error: e.message, col: e.col, ...where, ...(e.deep && { deepState: ex.s }) };
       if (e instanceof NeedInput) {
         ex.endVisit(true);
         return { ok: false, needInput: true, state: next, trace: ex.trace, ...where };
@@ -2545,7 +2547,7 @@
         const loop = ex.s.ctl.findLast((f) => f.k === 'while');
         const lap = ex.testing === null ? loop && loop.lap : ex.testing;
         if (where.line !== at && lap) where.lap = lap;
-        return { ok: false, error: e.message, col: e.col, ...where };
+        return { ok: false, error: e.message, col: e.col, ...where, ...(e.deep && { deepState: ex.s }) };
       } else {
         throw e;
       }

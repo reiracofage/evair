@@ -1023,6 +1023,17 @@
         fails(['int a[2] = {1, 2};'], 'int *p = &a[3];', 'fora dos limites');
         fails(['int a[2] = {1, 2};', 'int *p = &a[2];'], 'int x = *p;'); // ali está o próprio p, que não é int
       },
+      'recursão sem fim: o erro traz a memória com as chamadas abertas'() {
+        const { state } = run(['int r = fat(3);', 'int fat(int n) {']);
+        const r = C.runLine(state, 'int x = fat(n - 1);');
+        eq(r.ok, false);
+        eq(r.deepState.calls.filter((c) => !c.done).map((c) => c.args[0].v).join(), '3,2,1,0,-1,-2,-3,-4,-5,-6');
+        eq(r.deepState.stack.length, 10);
+        // os outros erros não trazem memória
+        eq(C.runLine(state, 'int x = y;').deepState, undefined);
+        const main = run(['int r = fat(3);', 'int fat(int n) {', 'if (n == 0) return 1;', 'return n * fat(n - 1);', '}']).state;
+        eq(C.runLine(main, 'int s = fat(-1);').deepState.stack.length, 10); // também na main, com a função pronta
+      },
       'recursão: fibonacci, hanoi e recursão mútua'() {
         let { state } = run(['int f = fib(6);', 'int fib(int n) {', 'if (n == 0 || n == 1) return n;', 'return fib(n - 1) + fib(n - 2);', '}']);
         eq(val(state, 'f'), 8);

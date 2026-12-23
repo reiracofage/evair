@@ -15,7 +15,6 @@
     inner: $('#mem-inner'),
     cells: $('#cells'),
     arrows: $('#arrows'),
-    empty: $('#empty'),
     arrange: $('#arrange'),
     io: $('#io'),
     ioJoint: $('#io-joint'),
@@ -61,6 +60,9 @@
   // line: a linha do scanf, que num while pode ser anterior a at }
   let redo = null;
   let split = false; // entrada e saída em painéis separados?
+  // Com o erro de recursão sem fim na tela: a memória do momento do erro, com as chamadas abertas.
+  // Ela aparece só enquanto o erro está na tela.
+  let deep = null;
   let blocks = false; // memória no modo blocos (true) ou no modo pilha, o padrão
 
   // Posições escolhidas pelo usuário ao arrastar: id da variável -> { x, y }.
@@ -118,6 +120,7 @@
   const viewedStep = () => (step ? steps()[step - 1] : null);
   /** A memória mostrada na tela, que pode ser a de um passo anterior. */
   const viewed = () => {
+    if (deep && step === null) return deep;
     if (step === null) return waiting ? waiting.res.state : current();
     return step === 0 ? states[0] : viewedStep().state;
   };
@@ -537,6 +540,10 @@
 
   function showError(res, src) {
     els.error.hidden = false;
+    if (res.deepState || deep) {
+      deep = res.deepState || null;
+      renderMemory();
+    }
     els.error.innerHTML = '';
     let text = res.error;
     if (res.line < history.length) {
@@ -557,7 +564,11 @@
 
   function clearError() {
     els.error.hidden = true;
-    els.form.classList.remove('has-error');
+    els.form.classList.remove('has-error', 'shake');
+    if (deep) {
+      deep = null;
+      renderMemory();
+    }
   }
 
   // ------------------------------------------------------------ desenho
@@ -795,7 +806,6 @@
   function renderMemory() {
     const st = viewed();
     els.cells.innerHTML = '';
-    els.empty.hidden = st.vars.length > 0 || st.stack.length > 0;
     // Sem funções no programa, os dois modos são iguais: as variáveis, sem quadro.
     const framed = current().order.length > 0;
     if (framed && blocks) renderBlocks(st);
@@ -826,11 +836,12 @@
       if (framed) {
         const head = el('div', 'frame-head');
         // a função de cima roda; as de baixo esperam a que elas chamaram
-        const status = top ? (fn === 'main' ? '' : 'em execução') : `esperando ${frames[k + 1].fn}`;
+        // na chamada "..." do erro de recursão sem fim, nenhum status
+        const status = call && call.id === elidedCall(st, live) ? '' : top ? (fn === 'main' ? '' : 'em execução') : `esperando ${frames[k + 1].fn}`;
         if (call) {
           const own = paramsOf(st.vars.filter((v) => v.call === call.id), call);
           own.forEach((v) => params.add(v));
-          head.append(callHead(st, call, own, (v) => v.id, true));
+          head.append(call.id === elidedCall(st, live) ? elided() : callHead(st, call, own, (v) => v.id, true));
         } else {
           head.append(el('code', null, 'main'));
         }
@@ -869,7 +880,7 @@
       const own = c ? paramsOf(all, c) : [];
       const keyFor = (v) => `${c ? c.id : 'main'}:${v.id}`;
       if (c) {
-        head.append(callHead(st, c, own, keyFor, !c.done));
+        head.append(c.id === elidedCall(st, live) ? elided() : callHead(st, c, own, keyFor, !c.done));
         const by = c.parent === null ? 'main' : calls[c.parent].fn;
         head.title = `Chamada por ${by}`;
       } else {
@@ -902,6 +913,7 @@
           ret.append(el('code', 'call-ret-fn', callLabel(st, c)), el('code', null, ` = ${C.formatValue(st, c.ret.v, c.ret.t).text}`));
         }
         else if (c.done) ret.append(el('span', null, 'terminou'));
+        else if (c.id === elidedCall(st, live)) { /* a chamada "..." do erro: sem status */ }
         else if (c.id === running) ret.append(el('span', null, 'em execução'));
         else ret.append(el('span', null, `esperando ${live[live.findIndex((d) => d.id === c.id) + 1].fn}`));
         ret.title = c.done ? 'O que a função devolveu' : 'A função ainda não terminou';
@@ -929,6 +941,17 @@
     if (r.bottom > view.bottom - PAD) els.memory.scrollTop += r.bottom - view.bottom + PAD;
     else if (r.bottom < view.top + PAD) els.memory.scrollTop -= view.top + PAD - r.bottom;
   }
+
+  /**
+   * Na memória do erro de recursão sem fim, a chamada mais funda não tem título, e sim "...": a recursão
+   * continuaria dali. Devolve o id dela, ou null fora desse caso.
+   */
+  const elidedCall = (st, live) => (deep && st === deep && live.length ? live[live.length - 1].id : null);
+  const elided = () => {
+    const dots = el('code', 'call-elided', '...');
+    dots.title = 'A recursão continuaria daqui, sem parar';
+    return dots;
+  };
 
   /** Os parâmetros da chamada c, entre as variáveis dela: são as primeiras declaradas. */
   const paramsOf = (vars, c) => vars.slice(0, c.args.length);
@@ -959,8 +982,9 @@
    * que nasceu ou mudou nesta linha (a de uma chamada que já terminou, não).
    */
   function varBox(st, v, key, live) {
-    const created = new Set(live && last ? last.created : []);
-    const changed = new Set(live && last ? last.changed : []);
+    const lit = live && last && !deep; // a memória do erro não destaca o que a última linha mudou
+    const created = new Set(lit ? last.created : []);
+    const changed = new Set(lit ? last.changed : []);
     const es = C.sizeOf(v.type);
     const box = el('div', 'var');
     box.dataset.name = key;
@@ -1147,6 +1171,10 @@
       undo();
     }
   });
+
+  // A caixa treme uma vez só. Sem tirar a classe, ela tremeria de novo cada vez que a caixa muda de
+  // lugar na página (enquanto uma função é escrita, ela fica entre as linhas, e volta a cada desenho).
+  els.form.addEventListener('animationend', () => els.form.classList.remove('shake'));
 
   els.input.addEventListener('input', () => {
     els.form.classList.remove('has-error');

@@ -112,7 +112,10 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
 - Recursão (direta ou mútua) é permitida, até enquanto a função é escrita: a chamada recursiva roda o que já
   existe da função, e a execução para (`Suspend`) na chamada mais funda que chega ao fim do que foi escrito.
   Por isso o caso base precisa vir antes da chamada. `MAX_DEPTH` (10 chamadas em andamento) dá erro
-  explicado para a recursão sem fim. Na recursão, o id das variáveis leva o nível: `fat.n`, `fat@2.n`...
+  explicado para a recursão sem fim; esse erro traz `deepState`, a memória daquele momento, com as chamadas
+  abertas, que a tela mostra (`deep`, nos dois modos) só enquanto o erro está na tela, com "..." no lugar do título
+  da chamada mais funda, e sem o status dela: qualquer coisa que tire o
+  erro (navegar, Esc, uma linha nova) volta à memória normal. Na recursão, o id das variáveis leva o nível: `fat.n`, `fat@2.n`...
   No modo pilha, os quadros são por chamada (`v.call`), e não por nome de função. O título de cada quadro,
   e também o de cada bloco no modo blocos, é a chamada com as caixas dos parâmetros entre os parênteses
   (`fat( [n] )`, `callHead`): os parâmetros são as primeiras variáveis da chamada, não são arrastados, têm o nome à
