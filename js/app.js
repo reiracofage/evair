@@ -688,7 +688,7 @@
     const pending = asking() ? waiting : redo; // scanf parado, à espera de entrada
     const st = redo ? redo.partial : viewed();
     const field = asking() ? stdin : redoField;
-    let segs = st.term;
+    let segs = C.termOf(st);
     let status = asking() ? STATUS.asking : redo ? moreStatus() : null;
     const v = pending ? null : redoStep();
     if (v) {
@@ -699,7 +699,7 @@
       status = STATUS.redo;
     }
 
-    els.io.hidden = !st.term.length && !pending && !st.in;
+    els.io.hidden = !C.termOf(st).length && !pending && !st.in;
     els.io.classList.toggle('is-split', split);
     els.ioSplit.hidden = !split;
     els.ioToggle.setAttribute('aria-checked', String(split));
@@ -815,7 +815,7 @@
    */
   function renderStack(st, framed) {
     // um quadro por chamada em andamento: na recursão, a mesma função tem vários
-    const live = st.calls.filter((c) => !c.done);
+    const live = C.callsOf(st).filter((c) => !c.done);
     const frames = [{ key: 'main', fn: 'main', call: null }, ...live.map((c) => ({ key: c.id, fn: c.fn, call: c }))];
     const params = new Set(); // as variáveis que ficam no título, e não no quadro
     const boxes = new Map(frames.map(({ key, fn, call }, k) => {
@@ -856,7 +856,8 @@
    * com as variáveis como estavam no fim e o valor devolvido.
    */
   function renderBlocks(st) {
-    const live = st.calls.filter((c) => !c.done);
+    const calls = C.callsOf(st); // como estavam neste passo
+    const live = calls.filter((c) => !c.done);
     const running = live.length ? live[live.length - 1].id : null;
     const block = (c) => {
       const box = el('section', 'call');
@@ -869,7 +870,7 @@
       const keyFor = (v) => `${c ? c.id : 'main'}:${v.id}`;
       if (c) {
         head.append(callHead(st, c, own, keyFor, !c.done));
-        const by = c.parent === null ? 'main' : st.calls[c.parent].fn;
+        const by = c.parent === null ? 'main' : calls[c.parent].fn;
         head.title = `Chamada por ${by}`;
       } else {
         head.append(el('code', null, 'main()'));
@@ -878,7 +879,7 @@
       const vars = all.slice(own.length);
       const items = [
         ...vars.map((v) => ({ at: v.addr, k: 1, node: () => varBox(st, v, keyFor(v), !(c && c.done)) })),
-        ...st.calls.filter((d) => d.parent === (c ? c.id : null)).map((d) => ({ at: d.at, k: 0, node: () => block(d) })),
+        ...calls.filter((d) => d.parent === (c ? c.id : null)).map((d) => ({ at: d.at, k: 0, node: () => block(d) })),
       ].sort((x, y) => x.at - y.at || x.k - y.k);
       if (!items.length && !own.length) body.append(el('p', 'frame-empty', 'sem variáveis'));
       // As variáveis entre duas chamadas formam um trecho, e só são arrastadas dentro dele: as que

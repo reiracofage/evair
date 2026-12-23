@@ -51,7 +51,12 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   - `calls` registra cada chamada, para o modo blocos: `{ id, fn, args, parent, at, ret, done, vars }`. `parent` é
     o id da chamada de dentro da qual ela foi feita (null na main), `at` é o `nextAddr` no início dela (para
     ordenar blocos e variáveis), e `vars` são as variáveis no fim. As variáveis de uma chamada têm `v.call`.
-    Ao terminar, o registro é trocado por um novo, nunca alterado: as memórias guardadas o compartilham.
+    Ao terminar, o registro muda uma vez só (`done`, `ret`, `vars` e `end`, o valor de `state.clock`, que conta
+    as chamadas terminadas).
+  - A memória de cada visita (`snapshot`) é só para a tela: nada roda a partir dela. Ela não copia as listas
+    que só crescem (`calls`, `dead`, `term`): compartilha-as e guarda até onde iam (`callsLen`, `termLen`) e o
+    `clock`. A tela lê `CMem.callsOf(st)` e `CMem.termOf(st)`, que dão as chamadas (uma que terminou depois
+    aparece em execução) e o terminal daquela visita. Sem isso, uma recursão grande ocuparia centenas de MB.
 - `js/app.js`: a interface. Guarda `history` (linhas) e `states` (memória depois de cada linha).
   As linhas de `#include` ficam no histórico como as outras (`h.include`), mas aparecem no cabeçalho.
   Desfazer só tira o último estado.
@@ -83,7 +88,7 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
 - No `while`, as linhas do corpo rodam ao serem digitadas (a primeira volta), e as outras voltas rodam
   quando o corpo termina. Cada linha de cada volta é um passo do ◀ ▶. Um laço pode dar até 20
   voltas (`MAX_LAPS`), contadas de novo cada vez que o programa chega nele. `MAX_VISITS` (5000 passos por
-  linha digitada) só protege a página de laços aninhados demais. Um erro numa volta diz a linha e a volta, e a
+  linha digitada) só protege a página de laços aninhados ou recursões grandes demais. Um erro numa volta diz a linha e a volta, e a
   linha que fecha o laço não é aceita. `do`, `break` e `continue` ainda não existem.
 - O `for` é um `while` (`k: 'while'`, `word: 'for'` na pilha) com início e passo. O início roda quando a linha
   do `for` é digitada; o passo roda no `Exec.loop`, na visita à linha do `for`, antes da condição. As

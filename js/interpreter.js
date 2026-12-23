@@ -694,7 +694,7 @@
   function createState() {
     return {
       vars: [], nextAddr: STACK_START, out: '', in: '', term: [], libs: [], rng: null, ctl: [], dead: [], lines: 0, code: [],
-      funcs: {}, pending: null, defs: [], order: [], stack: [], calls: [], exit: null,
+      funcs: {}, pending: null, defs: [], order: [], stack: [], calls: [], exit: null, clock: 0,
     };
   }
 
@@ -725,7 +725,31 @@
       stack: [...s.stack],
       calls: [...s.calls],
       exit: s.exit && { v: s.exit.v, names: [...s.exit.names] },
+      clock: s.clock,
     };
+  }
+
+  /**
+   * A memória numa visita, só para a tela (nada roda a partir dela). As listas que só crescem não são
+   * copiadas: a cópia guarda até onde cada uma ia (termLen, callsLen) e o relógio das chamadas (clock),
+   * para saber quais já tinham terminado. Sem isso, cada visita copiaria todas as chamadas já feitas, e
+   * uma recursão grande ocuparia centenas de MB.
+   */
+  function snapshot(s) {
+    const c = cloneState({ ...s, code: [], dead: [], calls: [], term: [] });
+    Object.assign(c, { dead: s.dead, term: s.term, termLen: s.term.length, calls: s.calls, callsLen: s.calls.length });
+    return c;
+  }
+
+  /** Os pedaços do terminal na memória dada (que pode ser a de uma visita). */
+  function termOf(s) {
+    return s.termLen === undefined ? s.term : s.term.slice(0, s.termLen);
+  }
+
+  /** As chamadas como estavam na memória dada: numa visita, uma chamada que terminou depois está em execução. */
+  function callsOf(s) {
+    if (s.callsLen === undefined) return s.calls;
+    return s.calls.slice(0, s.callsLen).map((c) => (!c.done || c.end <= s.clock ? c : { ...c, done: false, ret: null, vars: null }));
   }
 
   /** A célula (variável + índice) que começa exatamente no endereço addr. */
@@ -1042,7 +1066,7 @@
       if (this.line !== null) this.endVisit();
       if (this.trace.length >= MAX_VISITS) {
         this.line = null;
-        throw new CError(`os laços passaram de ${MAX_VISITS} passos no total: use menos voltas`);
+        throw new CError(`a execução passou de ${MAX_VISITS} passos nesta linha: use menos voltas nos laços ou menos chamadas recursivas`);
       }
       this.line = line;
       this.changed = new Set();
@@ -1069,7 +1093,7 @@
     /** Guarda a visita atual em trace, com a memória como ela ficou. */
     endVisit(isLast = false) {
       let { s: state } = this;
-      if (!isLast) state = cloneState({ ...state, code: [] }); // a visita não precisa do código
+      if (!isLast) state = snapshot(state);
       // a entrada lida aqui pode ter sido digitada numa linha anterior do grupo: a visita é dela
       const fed = this.fed.slice(this.typedAt);
       this.trace.push({
@@ -1181,9 +1205,10 @@
       this.visit(line, true);
       this.s.stack.pop();
       ctl.length = depth;
-      // um registro novo, e não uma mudança no antigo, que as memórias já guardadas compartilham
-      this.s.calls[id] = { ...this.s.calls[id], done: true, ret: r,
-        vars: vars.slice(from).map((v) => ({ ...v, values: [...v.values] })) };
+      // O registro muda uma vez só, aqui. As memórias das visitas anteriores o compartilham, e sabem
+      // que, para elas, a chamada não tinha terminado pelo relógio: end é maior que o clock delas.
+      Object.assign(this.s.calls[id], { done: true, ret: r, end: ++this.s.clock,
+        vars: vars.slice(from).map((v) => ({ ...v, values: [...v.values] })) });
       for (const v of vars.splice(from)) {
         this.s.dead.push({ name: v.name, addr: v.addr, end: v.addr + sizeOf(v.type) * v.values.length, fn: n.name });
       }
@@ -2617,7 +2642,7 @@
     return { text: String(v) };
   }
 
-  const api = { createState, runLine, indentOf, writing, isConstant, formatValue, cellAt, typeName, sizeOf, hex };
+  const api = { createState, runLine, indentOf, writing, isConstant, formatValue, cellAt, typeName, sizeOf, hex, termOf, callsOf };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CMem = api;
 })(typeof window !== 'undefined' ? window : globalThis);
