@@ -98,7 +98,6 @@ button {
   color: var(--accent);
 }
 
-.tagline { color: var(--muted); font-size: 14px; }
 
 /* mostra o tema para o qual o botão muda: o sol no escuro, a lua no claro */
 .theme {
@@ -136,8 +135,23 @@ button {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(340px, 2fr) 3fr;
+  grid-template-columns: var(--code-w, minmax(340px, 2fr)) 3fr;
 }
+
+/* a divisa entre os painéis, arrastada com o mouse: muda --code-w */
+.divider {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 6px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.divider:hover, .divider.is-dragging { background: var(--accent); opacity: 0.5; }
+body.is-resizing { cursor: col-resize; user-select: none; }
 
 .pane {
   display: flex;
@@ -147,6 +161,7 @@ button {
 }
 
 .code-pane {
+  position: relative;
   background: var(--panel);
   border-right: 1px solid var(--line);
 }
@@ -738,7 +753,7 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
   .split { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .code-pane { border-right: 0; border-bottom: 1px solid var(--line); }
   .lines { max-height: 30vh; }
-  .tagline { display: none; }
+  .divider { display: none; }
 }
 
 .closing[hidden] { display: none; }

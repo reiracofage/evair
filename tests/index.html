@@ -1034,6 +1034,13 @@
         const main = run(['int r = fat(3);', 'int fat(int n) {', 'if (n == 0) return 1;', 'return n * fat(n - 1);', '}']).state;
         eq(C.runLine(main, 'int s = fat(-1);').deepState.stack.length, 10); // também na main, com a função pronta
       },
+      'arrays de até 20 posições, o mesmo limite das voltas de um laço'() {
+        run(['int v[20];']);
+        fails([], 'int v[21];', 'até 20 posições');
+        fails([], 'char s[] = "texto com mais de vinte letras";', 'até 20 posições');
+        fails([], 'int v[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21};', 'até 20 posições');
+        run(['int v[20];', 'for (int i = 0; i < 20; i++) {', 'v[i] = i;', '}']); // um laço percorre o maior array
+      },
       'recursão: fibonacci, hanoi e recursão mútua'() {
         let { state } = run(['int f = fib(6);', 'int fib(int n) {', 'if (n == 0 || n == 1) return n;', 'return fib(n - 1) + fib(n - 2);', '}']);
         eq(val(state, 'f'), 8);

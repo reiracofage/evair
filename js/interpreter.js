@@ -689,7 +689,10 @@
   // ---------------------------------------------------------------- memória
 
   const STACK_START = 0x1000;
-  const MAX_ARRAY = 64;
+  /** Quantas voltas um while pode dar, cada vez que o programa chega nele. */
+  const MAX_LAPS = 20;
+  /** O maior array: igual ao limite de voltas, para que um laço sempre consiga percorrê-lo todo. */
+  const MAX_ARRAY = MAX_LAPS;
 
   function createState() {
     return {
@@ -947,8 +950,6 @@
 
   // ---------------------------------------------------------------- execução
 
-  /** Quantas voltas um while pode dar, cada vez que o programa chega nele. */
-  const MAX_LAPS = 20;
   /** Quantas chamadas de função podem estar em andamento ao mesmo tempo: protege da recursão sem fim. */
   const MAX_DEPTH = 10;
   /** Proteção para laços aninhados: quantos passos uma linha digitada pode executar ao todo. */

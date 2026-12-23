@@ -1238,6 +1238,64 @@
   });
   showTheme();
 
+  // A divisa entre o código e a memória: arrastá-la muda a largura do painel do código, que fica guardada.
+  // Duplo clique volta à divisão padrão.
+  (function divider() {
+    const bar = $('#divider');
+    const split = $('.split');
+    const MIN = 280; // a menor largura de cada painel, em px
+    let wanted = null; // a largura escolhida; a mostrada pode ser menor, se a janela for estreita
+    const fit = () => {
+      if (wanted === null) split.style.removeProperty('--code-w');
+      else split.style.setProperty('--code-w', `${Math.round(Math.max(Math.min(wanted, split.clientWidth - MIN), MIN))}px`);
+    };
+    const set = (w) => {
+      wanted = w === null ? null : Math.round(Math.max(Math.min(w, split.clientWidth - MIN), MIN));
+      fit();
+    };
+    const save = () => {
+      try {
+        if (wanted !== null) localStorage.setItem('evair-split', String(wanted));
+        else localStorage.removeItem('evair-split');
+      } catch (_) { /* sem armazenamento: vale só até fechar a página */ }
+    };
+    try {
+      const w = parseFloat(localStorage.getItem('evair-split'));
+      if (w) {
+        wanted = w;
+        fit();
+      }
+    } catch (_) { /* idem */ }
+    bar.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      bar.setPointerCapture(e.pointerId);
+      bar.classList.add('is-dragging');
+      document.body.classList.add('is-resizing');
+      const left = split.getBoundingClientRect().left;
+      const move = (ev) => {
+        set(ev.clientX - left);
+        drawArrows();
+      };
+      const up = () => {
+        bar.removeEventListener('pointermove', move);
+        bar.classList.remove('is-dragging');
+        document.body.classList.remove('is-resizing');
+        save();
+      };
+      bar.addEventListener('pointermove', move);
+      bar.addEventListener('pointerup', up, { once: true });
+      bar.addEventListener('pointercancel', up, { once: true });
+    });
+    bar.addEventListener('dblclick', () => {
+      set(null);
+      save();
+      drawArrows();
+    });
+    // com a janela mais estreita, a largura guardada não pode espremer a memória
+    window.addEventListener('resize', fit);
+  })();
+
   new ResizeObserver(drawArrows).observe(els.inner);
   window.addEventListener('resize', drawArrows);
 

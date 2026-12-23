@@ -87,7 +87,8 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   comparada: `(a > 0) == (b > 0)`.
 - No `while`, as linhas do corpo rodam ao serem digitadas (a primeira volta), e as outras voltas rodam
   quando o corpo termina. Cada linha de cada volta é um passo do ◀ ▶. Um laço pode dar até 20
-  voltas (`MAX_LAPS`), contadas de novo cada vez que o programa chega nele. `MAX_VISITS` (5000 passos por
+  voltas (`MAX_LAPS`), contadas de novo cada vez que o programa chega nele. Um array tem até `MAX_ARRAY` posições, que é
+  igual a `MAX_LAPS`: assim, um laço sempre consegue percorrer o array todo. `MAX_VISITS` (5000 passos por
   linha digitada) só protege a página de laços aninhados ou recursões grandes demais. Um erro numa volta diz a linha e a volta, e a
   linha que fecha o laço não é aceita. `do`, `break` e `continue` ainda não existem.
 - O `for` é um `while` (`k: 'while'`, `word: 'for'` na pilha) com início e passo. O início roda quando a linha
@@ -161,6 +162,9 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   e os dois ficam por cima dele.
 - Com o campo de digitação vazio, → aceita a sugestão do placeholder (o cabeçalho sugerido de uma
   função, `int evair = 42;`...); das que começam por `}`, como "} fecha o bloco", entra só o `}`.
+- A divisa entre o código e a memória (`#divider`) é arrastada com o mouse: ela muda `--code-w` na `.split`,
+  com pelo menos 280px para cada painel, e a largura fica em `localStorage` (`evair-split`). Duplo clique volta
+  à divisão padrão. Em tela estreita, com os painéis um sobre o outro, ela some.
 - Há dois temas: o escuro (padrão) e o claro, escolhido no topo e guardado em
   `localStorage` (`evair-theme`). O botão mostra o tema para o qual muda: sol no escuro, lua no claro.
   Nos dois temas, o fundo do painel do código (`--panel`) é um pouco diferente do da memória (`--bg`):
