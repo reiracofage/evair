@@ -637,6 +637,7 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 .params .paren { color: var(--muted); font: 300 22px/1 var(--mono); }
 .params .paren + .var { margin-left: 4px; }
 .var.is-param { cursor: default; }
+.param-rest { margin-left: 2px; color: var(--muted); font: 13px var(--mono); white-space: nowrap; }
 .call-elided { color: var(--fn); font: 600 15px var(--mono); }
 .var.is-param .var-meta { display: none; } /* tipo, endereço e tamanho só nas outras variáveis */
 .var.is-param { flex-direction: row; align-items: center; gap: 8px; } /* o nome à esquerda da caixa: n = [3] */

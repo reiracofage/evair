@@ -121,6 +121,15 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   e também o de cada bloco no modo blocos, é a chamada com as caixas dos parâmetros entre os parênteses
   (`fat( [n] )`, `callHead`): os parâmetros são as primeiras variáveis da chamada, não são arrastados, têm o nome à
   esquerda da caixa (`n = [3]`), com a caixa na metade do tamanho, e não mostram a linha de baixo (tipo, endereço e tamanho).
+  Um parâmetro ponteiro que aponta para um elemento de um array mostra, à direita da caixa, os elementos dali até
+  o fim, como `[2,3]`, ou `[]` se aponta para logo depois do fim (`CMem.arrayFrom`). Ali pode começar outra
+  variável, com o mesmo endereço: o que decide é `v.fromArray[idx]`, a origem do ponteiro guardado (o nome do
+  array, `&v[i]` ou aritmética de ponteiros), que passa pelas atribuições e pelos parâmetros (`arr` no resultado
+  do `eval`). Um ponteiro para uma variável simples, como em `troca(&a, &b)`, fica como era.
+  No modo blocos, o retorno de uma chamada que terminou mostra a mesma lista depois do argumento:
+  `soma(0x1000 [1,2,3], 3) = 6` (`arr` em cada argumento de `calls`).
+  A caixa de qualquer ponteiro que veio de um array e aponta para logo depois do fim dele mostra `→ v[3]`, e a
+  seta chega à direita da última célula do array (`data-past`), em vez de ir para a variável que começa ali.
   No modo pilha, depois do título vem o status: "em execução" no de cima, e "esperando fat"
   nos de baixo, a main inclusive.
 - Na memória, com funções no programa, cada chamada em andamento tem um quadro, acima do da main, e as
@@ -162,7 +171,9 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   e os dois ficam por cima dele.
 - Com o campo de digitação vazio, → aceita a sugestão do placeholder (o cabeçalho sugerido de uma
   função, `int evair = 42;`...); das que começam por `}`, como "} fecha o bloco", entra só o `}`.
-- Salvar (`#save`, Ctrl+S) baixa um arquivo `.evair`, um JSON (`formato: 'evair'`, `versao`) com o que o usuário
+- Salvar (`#save`, Ctrl+S) pede o nome do arquivo: com a janela de salvar do sistema (`showSaveFilePicker`, no
+  Chrome e no Edge), ou com um `prompt` nos outros, e aí o arquivo vai para os downloads. A sugestão é o nome do
+  último arquivo salvo ou aberto (`fileName`, "programa" no começo). Salva um arquivo `.evair`, um JSON (`formato: 'evair'`, `versao`) com o que o usuário
   fez, e não a memória: as linhas (`codigo`, e em `entrada` o que o scanf dela leu, o `h.given`), o scanf esperando
   (`esperando`), o texto da caixa (`digitando`), o passo (`passo`, null no fim), o modo, o `separado` e as posições
   arrastadas. Abrir (`#open`, Ctrl+O) roda as linhas de novo (`replay`, que não altera nada até dar certo) e a

@@ -19,7 +19,7 @@ Abra https://reiracofage.github.io/evair/ ou, com uma cópia do projeto, o `inde
 - **Trocar uma constante**: ao navegar até uma linha como `int a = 10;` ou `a = 20;`, a constante vira um campo editável no próprio código. Troque e tecle Enter: o código muda, e a linha e todas as seguintes rodam de novo (Esc volta ao valor de antes). Só vale para constantes: em `int a = b;`, `int a = 2 + 2;` ou `a += 5;` não há campo
 - O **sol**, no canto direito do topo, muda para o tema claro, e a **lua**, para o escuro (o padrão). O navegador lembra a escolha
 - **Desfazer** (ou Ctrl+Z com a entrada vazia) apaga a última linha
-- **Salvar** (Ctrl+S), no topo, baixa um arquivo `.evair` com tudo o que está na tela: o código, o que foi digitado em cada `scanf`, o passo da linha do tempo, o modo da memória e as caixas arrastadas. **Abrir** (Ctrl+O) carrega um arquivo salvo e deixa a tela como estava
+- **Salvar** (o disquete, ou Ctrl+S), no topo, pergunta o nome e salva um arquivo `.evair` com tudo o que está na tela: o código, o que foi digitado em cada `scanf`, o passo da linha do tempo, o modo da memória e as caixas arrastadas. **Abrir** (a pasta, ou Ctrl+O) carrega um arquivo salvo e deixa a tela como estava
 - **Arraste a divisa** entre o código e a memória para dar mais espaço a um deles; duplo clique volta ao padrão
 - com a entrada vazia, **→** preenche a entrada com a sugestão apagada que aparece nela, como o cabeçalho de uma função nova (de "} fecha o bloco", só o `}`)
 - **Arraste** as caixas da memória com o mouse para reorganizar o desenho; as setas dos ponteiros acompanham. **Reposicionar** volta ao arranjo automático

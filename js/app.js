@@ -972,13 +972,32 @@
       box.classList.add('is-param');
       box.title = `Parâmetro de ${c.fn}`;
       wrap.append(box);
+      // um ponteiro para um elemento de um array: o que há dali até o fim do array, como [1,2,3]
+      const arr = C.arrayFrom(st, v.values[0], v.type, v.fromArray && v.fromArray[0]);
+      if (arr) {
+        const rest = el('code', 'param-rest', arrayRest(st, v.values[0], v.type, v.fromArray && v.fromArray[0]));
+        rest.title = arr.values.length
+          ? `${v.name} aponta para ${arr.v.name}[${arr.idx}]: os elementos dali até o fim de ${arr.v.name}`
+          : `${v.name} aponta para logo depois do fim de ${arr.v.name}: não sobra nenhum elemento`;
+        wrap.append(rest);
+      }
     });
     wrap.append(el('span', 'paren', ')'));
     return wrap;
   }
 
-  /** A chamada, com os valores dos argumentos: soma(2, 3). */
-  const callLabel = (st, c) => `${c.fn}(${c.args.map((a) => C.formatValue(st, a.v, a.t).text).join(', ')})`;
+  /** O que há no array apontado, do elemento apontado até o fim: [1,2,3]. Ou null, se não aponta para um array. */
+  const arrayRest = (st, val, type, fromArray) => {
+    const arr = C.arrayFrom(st, val, type, fromArray);
+    return arr && `[${arr.values.map((x) => C.formatValue(st, x, arr.v.type).text).join(',')}]`;
+  };
+
+  /** A chamada, com os valores dos argumentos: soma(2, 3), ou soma(0x1000 [1,2,3], 3) com um ponteiro para um array. */
+  const callLabel = (st, c) => `${c.fn}(${c.args.map((a) => {
+    const text = C.formatValue(st, a.v, a.t).text;
+    const rest = arrayRest(st, a.v, a.t, a.arr);
+    return rest ? `${text} ${rest}` : text;
+  }).join(', ')})`;
 
   /**
    * A caixa de uma variável. key identifica a caixa para o arraste; live diz se ela pode mostrar o
@@ -1012,7 +1031,17 @@
         cell.classList.add('is-ptr'); // a cor e o tamanho de ponteiro valem também num bloco que terminou
         if (live) cell.classList.add('is-pointer'); // só destas saem setas
         cell.dataset.target = val;
-        cell.append(el('span', 'sub', f.target ? '→ ' + f.target : '→ ?'));
+        // logo depois do fim de um array, de onde o ponteiro veio: é o fim dele, e não a variável que começa ali
+        const arr = C.arrayFrom(st, val, v.type, v.fromArray && v.fromArray[i]);
+        if (arr && !arr.values.length) {
+          const end = `${arr.v.name}[${arr.idx}]`;
+          cell.dataset.target = arr.v.addr + (arr.idx - 1) * C.sizeOf(arr.v.type); // a seta vai até depois da última célula
+          cell.dataset.past = '1';
+          cell.append(el('span', 'sub', '→ ' + end));
+          cell.title = `${v.name} aponta para ${end}, logo depois do fim de ${arr.v.name}`;
+        } else {
+          cell.append(el('span', 'sub', f.target ? '→ ' + f.target : '→ ?'));
+        }
       }
       if (v.isArray) {
         cell.append(el('span', 'idx', `[${i}]`));
@@ -1050,7 +1079,8 @@
       const av = src.closest('.var').getBoundingClientRect();
       const bv = dst.closest('.var').getBoundingClientRect();
       const sx = a.left + a.width / 2 - base.left;
-      const tx = b.left + b.width / 2 - base.left;
+      // logo depois do fim de um array: a seta chega à direita da última célula
+      const tx = (src.dataset.past ? b.right + 8 : b.left + b.width / 2) - base.left;
       let sy, ty, d;
       if (Math.abs(av.top - bv.top) < 24) {
         // mesma fileira: a seta passa por baixo das caixas
@@ -1228,7 +1258,15 @@
   const FILE_FORMAT = 'evair';
   const FILE_VERSION = 1;
 
-  function saveFile() {
+  let fileName = 'programa'; // o nome do último arquivo salvo ou aberto, sugerido ao salvar
+
+  /** O nome escolhido, sem caracteres que os sistemas recusam, e com a extensão .evair. */
+  const cleanName = (name) => {
+    const base = name.trim().replace(/[\\/:*?"<>|\x00-\x1f]/g, '').replace(/\.evair$/i, '').trim();
+    return base ? `${base}.evair` : null;
+  };
+
+  async function saveFile() {
     const data = {
       formato: FILE_FORMAT,
       versao: FILE_VERSION,
@@ -1241,9 +1279,31 @@
       posicoes: Object.fromEntries(positions),
     };
     const blob = new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' });
-    const now = new Date();
-    const pad = (n) => String(n).padStart(2, '0');
-    const name = `evair-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.evair`;
+    // Onde há a janela de salvar do sistema (Chrome, Edge), ela pede o nome e a pasta
+    if (window.showSaveFilePicker) {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: `${fileName}.evair`,
+          types: [{ description: 'Programa do evair', accept: { 'application/json': ['.evair'] } }],
+        });
+        const out = await handle.createWritable();
+        await out.write(blob);
+        await out.close();
+        fileName = handle.name.replace(/\.evair$/i, '');
+      } catch (e) {
+        if (e.name !== 'AbortError') showError({ error: `não foi possível salvar o arquivo: ${e.message}` });
+      }
+      return;
+    }
+    // Nos outros navegadores, pergunta o nome; o arquivo vai para a pasta de downloads
+    const typed = prompt('Nome do arquivo:', fileName);
+    if (typed === null) return; // cancelou
+    const name = cleanName(typed);
+    if (!name) {
+      showError({ error: 'não foi possível salvar o arquivo: o nome ficou vazio' });
+      return;
+    }
+    fileName = name.replace(/\.evair$/, '');
     const a = el('a');
     a.href = URL.createObjectURL(blob);
     a.download = name;
@@ -1328,7 +1388,11 @@
   els.open.addEventListener('click', chooseFile);
   els.openFile.addEventListener('change', () => {
     const [file] = els.openFile.files;
-    if (file) file.text().then(openFile);
+    if (!file) return;
+    file.text().then((text) => {
+      openFile(text);
+      if (els.error.hidden) fileName = file.name.replace(/\.(evair|json)$/i, '');
+    });
   });
   // Ctrl+S salva e Ctrl+O abre, de qualquer lugar da página, no lugar das ações do navegador
   document.addEventListener('keydown', (e) => {

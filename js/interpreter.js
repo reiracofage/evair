@@ -765,6 +765,37 @@
     return null;
   }
 
+  /**
+   * O array para onde aponta o ponteiro de valor addr e tipo type, do elemento apontado até o fim:
+   * { v, idx, values }, ou null se ele não aponta para um array. Uma posição depois do fim também vale
+   * (values vazio), como em soma(v + n, 0). Ali pode começar outra variável, com o mesmo endereço: arr diz se o
+   * ponteiro veio do array (fromArray), e decide.
+   */
+  function arrayFrom(state, addr, type, arr) {
+    if (!type || type.ptr < 1 || !addr) return null;
+    for (const v of state.vars) {
+      if (!v.isArray || v.type.base !== type.base || v.type.ptr !== type.ptr - 1) continue;
+      const es = sizeOf(v.type);
+      const off = addr - v.addr;
+      if (off < 0 || off > es * v.values.length || off % es) continue;
+      // logo depois do fim: se ali começa outra variável, só vale se o ponteiro veio do array
+      if (off === es * v.values.length && !arr && cellAt(state, addr)) continue;
+      return { v, idx: off / es, values: v.values.slice(off / es) };
+    }
+    return null;
+  }
+
+  /*
+   * De onde veio o valor de um ponteiro guardado: v.fromArray[idx] é true se ele saiu de um array (o nome do
+   * array, &v[i] ou aritmética de ponteiros). Só serve para a tela, no caso em que o endereço logo depois do fim
+   * de um array é também o de outra variável. O objeto é trocado, nunca alterado: as cópias do estado o compartilham.
+   */
+  const fromArray = (v, idx) => !!(v.fromArray && v.fromArray[idx]);
+  function markArray(v, idx, arr) {
+    if (fromArray(v, idx) === !!arr) return;
+    v.fromArray = { ...v.fromArray, [idx]: !!arr };
+  }
+
   function cellName(c) {
     return c.v.isArray ? `${c.v.name}[${c.idx}]` : c.v.name;
   }
@@ -1183,12 +1214,14 @@
       // o registro da chamada, para o modo blocos da memória: fica depois que ela termina
       const open = openCall(this.s);
       const id = this.s.calls.length;
-      this.s.calls.push({ id, fn: n.name, args: values.map((v, i) => ({ v, t: f.params[i].type })),
+      this.s.calls.push({ id, fn: n.name, args: values.map((v, i) => ({ v, t: f.params[i].type, arr: !!args[i].arr })),
         parent: open ? open.id : null, at: this.s.nextAddr, ret: null, done: false, vars: null });
       ctl.push({ k: 'block', run: true, from, names: [], indent: 0, fn: n.name, call: true });
       Object.assign(this, { code: f.code, fn: n.name, frameFrom: from, ctlFrom: depth });
       f.params.forEach((p, i) => {
-        this.declare({ name: p.name, type: p.type, isArray: false, arrayLen: null, init: null, pos: p.pos }).values[0] = values[i];
+        const v = this.declare({ name: p.name, type: p.type, isArray: false, arrayLen: null, init: null, pos: p.pos });
+        v.values[0] = values[i];
+        if (isPtr(p.type)) markArray(v, 0, args[i].arr);
       });
       let r;
       try {
@@ -1459,6 +1492,7 @@
 
     assignCell(cell, r, pos) {
       cell.v.values[cell.idx] = this.coerce(r, cell.v.type, cellName(cell), pos);
+      if (isPtr(cell.v.type)) markArray(cell.v, cell.idx, r.arr);
       this.changed.add(cellId(cell));
     }
 
@@ -1624,19 +1658,19 @@
             return { v: k.v, t: k.t };
           }
           const v = this.find(n.name, n.pos);
-          if (v.isArray) return { v: v.addr, t: pointerTo(v.type) }; // o array "vira" ponteiro
-          return { v: this.read({ v, idx: 0 }, n.pos), t: v.type };
+          if (v.isArray) return { v: v.addr, t: pointerTo(v.type), arr: true }; // o array "vira" ponteiro
+          return { v: this.read({ v, idx: 0 }, n.pos), t: v.type, arr: fromArray(v, 0) };
         }
         case 'index': {
           const c = this.lvalue(n);
-          return { v: this.read(c, n.pos), t: c.v.type };
+          return { v: this.read(c, n.pos), t: c.v.type, arr: fromArray(c.v, c.idx) };
         }
         case 'assign': {
           const c = this.lvalue(n.lhs);
           let r = this.eval(n.rhs);
           if (n.op !== '=') r = this.binop(n.op.slice(0, -1), { v: this.read(c, n.pos), t: c.v.type }, r, n.pos);
           this.assignCell(c, r, n.pos);
-          return { v: c.v.values[c.idx], t: c.v.type };
+          return { v: c.v.values[c.idx], t: c.v.type, arr: fromArray(c.v, c.idx) };
         }
         case 'preinc':
         case 'postinc': {
@@ -1649,11 +1683,11 @@
         case 'unary': {
           if (n.op === '&') {
             const c = this.lvalue(n.e, true);
-            return { v: c.v.addr + c.idx * sizeOf(c.v.type), t: pointerTo(c.v.type) };
+            return { v: c.v.addr + c.idx * sizeOf(c.v.type), t: pointerTo(c.v.type), arr: c.v.isArray };
           }
           if (n.op === '*') {
             const c = this.lvalue(n);
-            return { v: this.read(c, n.pos), t: c.v.type };
+            return { v: this.read(c, n.pos), t: c.v.type, arr: fromArray(c.v, c.idx) };
           }
           const r = this.eval(n.e);
           if (n.op === '!') return { v: r.v ? 0 : 1, t: INT_T };
@@ -1668,7 +1702,7 @@
           const r = this.eval(n.e);
           if (isPtr(n.type) && isFloatT(r.t)) throw new CError('não dá para converter um número real em ponteiro', n.pos);
           if (isPtr(r.t) && isFloatT(n.type)) throw new CError('não dá para converter um ponteiro em número real', n.pos);
-          return { v: convert(r.v, n.type), t: n.type };
+          return { v: convert(r.v, n.type), t: n.type, arr: r.arr };
         }
         case 'sizeofType':
           return { v: sizeOf(n.type), t: SIZE_T };
@@ -2289,11 +2323,11 @@
         if (op === '+' && pa !== pb) {
           const [p, i] = pa ? [a, b] : [b, a];
           if (isFloatT(i.t)) throw new CError('só dá para somar inteiros a um ponteiro', pos);
-          return { v: p.v + i.v * sizeOf(pointee(p.t)), t: p.t };
+          return { v: p.v + i.v * sizeOf(pointee(p.t)), t: p.t, arr: true };
         }
         if (op === '-' && pa && !pb) {
           if (isFloatT(b.t)) throw new CError('só dá para subtrair inteiros de um ponteiro', pos);
-          return { v: a.v - b.v * sizeOf(pointee(a.t)), t: a.t };
+          return { v: a.v - b.v * sizeOf(pointee(a.t)), t: a.t, arr: true };
         }
         if (op === '-' && pa && pb) {
           if (!sameType(a.t, b.t)) throw new CError('só dá para subtrair ponteiros do mesmo tipo', pos);
@@ -2645,7 +2679,7 @@
     return { text: String(v) };
   }
 
-  const api = { createState, runLine, indentOf, writing, isConstant, formatValue, cellAt, typeName, sizeOf, hex, termOf, callsOf };
+  const api = { createState, runLine, indentOf, writing, isConstant, formatValue, cellAt, arrayFrom, typeName, sizeOf, hex, termOf, callsOf };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CMem = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -1041,6 +1041,31 @@
         fails([], 'int v[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21};', 'até 20 posições');
         run(['int v[20];', 'for (int i = 0; i < 20; i++) {', 'v[i] = i;', '}']); // um laço percorre o maior array
       },
+      'arrayFrom: o resto do array apontado, até uma posição depois do fim'() {
+        const { state } = run(['int v[3] = {1, 2, 3};', 'int x = 5;', 'int *p = &v[1];', 'int *q = v + 3;', 'int *t = &x;', 'char c[2];', 'char *s = c;',
+          'int *u = &v[3];', 'int *w = q;', 'w = t;']);
+        const of = (name) => {
+          const p = state.vars.find((v) => v.name === name);
+          const r = C.arrayFrom(state, p.values[0], p.type, p.fromArray && p.fromArray[0]);
+          return r && `${r.v.name}[${r.idx}]: ${r.values.join()}`;
+        };
+        eq(of('p'), 'v[1]: 2,3');
+        // logo depois do fim, onde começa o x: v + 3 e &v[3] vêm do array, &x não
+        eq(of('q'), 'v[3]: ');
+        eq(of('u'), 'v[3]: ');
+        eq(of('t'), null);
+        eq(of('w'), null); // recebeu q, e depois t: vale a origem do último valor
+        // na chamada, o parâmetro herda a origem: soma(v + 3) mostra [], troca(&x) não
+        const calls = run(['int v[3] = {1, 2, 3};', 'int x = 5;', 'f(v + 3, &x);', 'void f(int *a, int *b) {']).state;
+        const rest = (name) => {
+          const p = calls.vars.find((v) => v.name === name);
+          const r = C.arrayFrom(calls, p.values[0], p.type, p.fromArray && p.fromArray[0]);
+          return r && `[${r.values.join()}]`;
+        };
+        eq(rest('a'), '[]');
+        eq(rest('b'), null);
+        eq(of('s'), 'c[0]: ,'); // dois elementos ainda sem valor
+      },
       'recursão: fibonacci, hanoi e recursão mútua'() {
         let { state } = run(['int f = fib(6);', 'int fib(int n) {', 'if (n == 0 || n == 1) return n;', 'return fib(n - 1) + fib(n - 2);', '}']);
         eq(val(state, 'f'), 8);
