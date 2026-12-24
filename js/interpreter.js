@@ -122,14 +122,31 @@
 
   const includeHint = (lib) => `inclua antes com #include <${lib}>`;
 
+  /*
+   * Uma struct é o tipo { base: 'struct', struct: chave, sname, ptr }. A chave ('struct Ponto', ou o nome do
+   * typedef numa struct sem nome) leva à definição em state.types; sname é o nome escrito, para as mensagens.
+   */
+  const isStruct = (t) => t.base === 'struct' && t.ptr === 0;
   const isPtr = (t) => t.ptr > 0;
-  const isFloatT = (t) => t.ptr === 0 && BASE[t.base].float;
-  const sizeOf = (t) => (t.ptr > 0 ? POINTER_SIZE : BASE[t.base].size);
+  const isFloatT = (t) => t.ptr === 0 && t.base !== 'struct' && BASE[t.base].float;
+  /** O tamanho do tipo. O de uma struct está na definição dela, em s.types. */
+  function sizeOf(t, s) {
+    if (t.ptr > 0) return POINTER_SIZE;
+    if (t.base === 'struct') return s.types[t.struct].size;
+    return BASE[t.base].size;
+  }
+  /** O alinhamento: o endereço de uma variável do tipo é múltiplo dele. */
+  function alignOf(t, s) {
+    if (t.ptr > 0) return POINTER_SIZE;
+    if (t.base === 'struct') return s.types[t.struct].align;
+    return BASE[t.base].size;
+  }
   const pointee = (t) => ({ ...t, ptr: t.ptr - 1 });
   const pointerTo = (t) => ({ ...t, ptr: t.ptr + 1 });
-  const sameType = (a, b) => a.base === b.base && a.ptr === b.ptr;
+  const sameType = (a, b) => a.base === b.base && a.ptr === b.ptr && a.struct === b.struct;
 
   function typeName(t) {
+    if (t.base === 'struct') return t.sname + '*'.repeat(t.ptr);
     return (t.unsigned ? 'unsigned ' : '') + t.base + '*'.repeat(t.ptr);
   }
 
@@ -277,11 +294,18 @@
   ];
 
   class Parser {
-    constructor(src, libs = []) {
+    /** types: as structs definidas (state.types); open: a struct sendo definida, que pode apontar para si mesma. */
+    constructor(src, libs = [], types = {}, open = null) {
       this.src = src;
       this.t = tokenize(src);
       this.i = 0;
       this.libs = libs;
+      this.types = types;
+      this.open = open;
+    }
+    /** O nome de um tipo criado com typedef? */
+    isTypedef(t) {
+      return t.k === 'id' && !t.v.startsWith('struct ') && Object.hasOwn(this.types, t.v);
     }
     peek(o = 0) { return this.t[Math.min(this.i + o, this.t.length - 1)]; }
     next() {
@@ -300,7 +324,7 @@
     }
     isTypeAt(o = 0) {
       const t = this.peek(o);
-      return t.k === 'id' && (TYPE_WORDS.has(t.v) || t.v === 'void');
+      return t.k === 'id' && (TYPE_WORDS.has(t.v) || t.v === 'void' || t.v === 'struct' || this.isTypedef(t));
     }
 
     parseProgram() {
@@ -333,7 +357,13 @@
       if (t.k === 'id' && CONTROL.has(t.v)) {
         throw new CError(`'${t.v}' ainda não é suportado: por enquanto, do controle de fluxo só há if, else, while e for`, t.pos);
       }
-      if (t.k === 'id' && ['struct', 'union', 'enum', 'typedef'].includes(t.v)) {
+      if (t.k === 'id' && t.v === 'typedef') {
+        throw new CError(this.peek(1).v === 'struct' ? 'a definição de uma struct começa a linha, como typedef struct {' : 'por enquanto, o typedef só serve para structs, como typedef struct {', t.pos);
+      }
+      if (t.k === 'id' && t.v === 'struct' && (this.peek(2).v === '{' || this.peek(1).v === '{')) {
+        throw new CError('a definição de uma struct começa a linha, como struct Ponto {', t.pos);
+      }
+      if (t.k === 'id' && ['union', 'enum'].includes(t.v)) {
         throw new CError(`'${t.v}' ainda não é suportado`, t.pos);
       }
       if (t.k === 'id' && ['static', 'extern', 'register', 'volatile', 'auto'].includes(t.v)) {
@@ -447,7 +477,13 @@
     }
 
     parseBaseType() {
+      while (this.accept('const'));
       const first = this.peek();
+      if (first.v === 'struct' || this.isTypedef(first)) {
+        const t = this.parseStructType();
+        while (this.accept('const'));
+        return t;
+      }
       if (first.v === 'void') throw new CError("o tipo 'void' ainda não é suportado", first.pos);
       const words = [];
       while (this.isTypeAt()) {
@@ -470,6 +506,24 @@
       return { base, unsigned, ptr: 0 };
     }
 
+    /** struct Ponto, ou o nome de um typedef: o tipo de uma struct já definida. */
+    parseStructType() {
+      const first = this.next();
+      if (first.v !== 'struct') {
+        const def = this.types[first.v];
+        return { base: 'struct', struct: def.key, sname: first.v, unsigned: false, ptr: 0 };
+      }
+      const tag = this.peek();
+      if (tag.k !== 'id' || KEYWORDS.has(tag.v)) throw new CError('depois de struct vem o nome dela, como struct Ponto', tag.pos);
+      this.next();
+      const key = `struct ${tag.v}`;
+      const self = this.open && this.open.tag === tag.v; // um campo que aponta para a própria struct, como struct No *prox;
+      if (!Object.hasOwn(this.types, key) && !self) {
+        throw new CError(`a struct ${tag.v} não foi definida: defina-a antes, numa linha como struct ${tag.v} {`, tag.pos);
+      }
+      return { base: 'struct', struct: key, sname: key, unsigned: false, ptr: 0, ...(self && !Object.hasOwn(this.types, key) && { self: true }) };
+    }
+
     parseDeclaration() {
       const base = this.parseBaseType();
       const decls = [];
@@ -484,6 +538,7 @@
         if (KEYWORDS.has(nameTok.v)) {
           throw new CError(`'${nameTok.v}' é uma palavra reservada e não pode ser nome de variável`, nameTok.pos);
         }
+        if (this.isTypedef(nameTok)) throw new CError(`'${nameTok.v}' é o nome de um tipo, e não pode ser nome de variável`, nameTok.pos);
         this.next();
         if (this.is('(')) {
           throw new CError('uma função nova começa por uma chamada: escreva antes a chamada a ela, como soma(1, 2);, e a página pede o cabeçalho', this.peek().pos);
@@ -508,8 +563,7 @@
       const open = this.expect('{');
       const items = [];
       while (!this.is('}')) {
-        if (this.is('{')) throw new CError('chaves dentro de chaves ainda não são suportadas', this.peek().pos);
-        items.push(this.parseValue());
+        items.push(this.is('{') ? this.parseInitList() : this.parseValue()); // chaves dentro de chaves: structs
         if (!this.accept(',')) break;
       }
       this.expect('}', "faltou fechar a lista com '}'");
@@ -647,7 +701,11 @@
           this.expect(')', "faltou fechar a chamada com ')'");
           e = { k: 'call', name: e.name, args, pos: e.pos, user: !lib }; // sem biblioteca: é do usuário
         } else if (this.is('.') || this.is('->')) {
-          throw new CError('structs ainda não são suportadas', t.pos);
+          this.next();
+          const name = this.peek();
+          if (name.k !== 'id' || KEYWORDS.has(name.v)) throw new CError(`depois de ${t.v} vem o nome de um campo, como p${t.v}x`, name.pos);
+          this.next();
+          e = { k: 'member', e, name: name.v, arrow: t.v === '->', pos: t.pos };
         } else if (this.is('and') || this.is('or')) {
           throw new CError(`em C não se usa '${t.v}': escreva ${t.v === 'and' ? '&&' : '||'}`, t.pos);
         } else if (e.k === 'var' && e.name === 'not' && t.k === 'id') {
@@ -698,6 +756,8 @@
     return {
       vars: [], nextAddr: STACK_START, out: '', in: '', term: [], libs: [], rng: null, ctl: [], dead: [], lines: 0, code: [],
       funcs: {}, pending: null, defs: [], order: [], stack: [], calls: [], exit: null, clock: 0,
+      // as structs definidas (chave -> definição) e a que está sendo definida, que não mudam: cada linha faz cópias
+      types: {}, structDef: null,
     };
   }
 
@@ -721,6 +781,8 @@
       lines: s.lines,
       code: [...s.code],
       // as funções e a escrita delas não mudam depois de prontas: cada linha nova faz cópias novas
+      types: s.types,
+      structDef: s.structDef,
       funcs: s.funcs,
       pending: s.pending,
       defs: s.defs,
@@ -756,8 +818,45 @@
   }
 
   /** A célula (variável + índice) que começa exatamente no endereço addr. */
+  /*
+   * Uma variável struct é um registro em vars ({ struct: true, values: [] }, com count = quantas structs: mais de
+   * uma num array), e os campos são variáveis comuns logo depois dela, com parent = o id do registro e label = o
+   * nome do campo. O nome de um campo é o caminho até ele (p.x, v[1].nome), que nunca se confunde com o de uma
+   * variável. Um array de structs tem um registro por elemento (v[0], v[1]...), cada um com os seus campos.
+   */
+  /** O texto de uma expressão simples, para as mensagens: p, v[i], p.x... */
+  function exprText(n) {
+    if (n.k === 'var') return n.name;
+    if (n.k === 'member') return `${exprText(n.e)}${n.arrow ? '->' : '.'}${n.name}`;
+    if (n.k === 'index') return `${exprText(n.a)}[...]`;
+    if (n.k === 'unary' && n.op === '*') return `(*${exprText(n.e)})`;
+    return 'a expressão';
+  }
+
+  const kidsOf = (state, rec) => state.vars.filter((v) => v.parent === rec.id);
+
+  /** As células da struct, na ordem da memória: { v, idx }. */
+  function leavesOf(state, rec) {
+    return kidsOf(state, rec).flatMap((k) => (k.struct ? leavesOf(state, k) : k.values.map((_, idx) => ({ v: k, idx }))));
+  }
+
+  /** A struct (não um array delas) do tipo key que começa no endereço addr. */
+  const recordAt = (state, addr, key) => state.vars.findLast((v) => v.struct && !v.isArray && v.addr === addr && v.type.struct === key);
+
+  /** Os tipos das células de uma struct, na ordem da memória: para mostrar um valor struct. */
+  function leafTypes(state, t) {
+    return state.types[t.struct].fields.flatMap((f) => {
+      const one = isStruct(f.type) ? leafTypes(state, f.type) : [f.type];
+      return Array.from({ length: f.len }, () => one).flat();
+    });
+  }
+
+  /** Quantos bytes a variável ocupa. */
+  const bytesOf = (state, v) => sizeOf(v.type, state) * (v.struct ? v.count : v.values.length);
+
   function cellAt(state, addr) {
     for (const v of state.vars) {
+      if (v.struct) continue; // os campos é que têm as células
       const es = sizeOf(v.type);
       const off = addr - v.addr;
       if (off >= 0 && off < es * v.values.length && off % es === 0) return { v, idx: off / es };
@@ -774,7 +873,7 @@
   function arrayFrom(state, addr, type, arr) {
     if (!type || type.ptr < 1 || !addr) return null;
     for (const v of state.vars) {
-      if (!v.isArray || v.type.base !== type.base || v.type.ptr !== type.ptr - 1) continue;
+      if (v.struct || !v.isArray || v.type.base !== type.base || v.type.ptr !== type.ptr - 1) continue;
       const es = sizeOf(v.type);
       const off = addr - v.addr;
       if (off < 0 || off > es * v.values.length || off % es) continue;
@@ -830,7 +929,7 @@
   /** O texto é só uma constante, que pode entrar no lugar de outra numa atribuição? */
   function isConstant(state, text) {
     try {
-      const p = new Parser(text, state.libs);
+      const p = new Parser(text, state.libs, state.types);
       const { lit } = p.parseValue();
       return !!lit && lit.from === 0 && lit.to === text.length && !isVarName(state, lit.name);
     } catch (e) {
@@ -851,6 +950,7 @@
 
   /** Quantos níveis de recuo, dentro do main, a linha deve ter. */
   function indentOf(state, line) {
+    if (state.structDef) return /^\s*\}/.test(line) ? 0 : 1; // os campos da struct, e o } que a fecha
     if (!state.pending) return levelIn(state.ctl, line);
     // escrevendo uma função: o recuo é dentro dela, e o cabeçalho não tem recuo
     const d = state.defs[state.defs.length - 1];
@@ -949,7 +1049,7 @@
       for (let k = 0; !name || taken.has(name); k++) name = 'abcdefgh'[k % 8] + (k >= 8 ? Math.floor(k / 8) : '');
       taken.add(name);
       const t = types ? types[i] : INT_T;
-      const base = (t.unsigned ? 'unsigned ' : '') + t.base;
+      const base = t.base === 'struct' ? t.sname : (t.unsigned ? 'unsigned ' : '') + t.base;
       // um array chega como ponteiro: a sugestão é int *v, e não int v[] (que também é aceito)
       return `${base} ${'*'.repeat(t.ptr)}${name}`;
     });
@@ -1174,8 +1274,8 @@
     /** As variáveis declaradas depois das from primeiras deixam de existir. */
     endScope(from) {
       for (const v of this.s.vars.splice(from)) {
-        this.s.dead.push({ name: v.name, addr: v.addr, end: v.addr + sizeOf(v.type) * v.values.length });
-        this.ended.push(v.name);
+        this.s.dead.push({ name: v.name, addr: v.addr, end: v.addr + this.bytesOf(v) });
+        if (!v.parent) this.ended.push(v.name); // os campos somem junto com a struct
       }
     }
 
@@ -1220,6 +1320,10 @@
       Object.assign(this, { code: f.code, fn: n.name, frameFrom: from, ctlFrom: depth });
       f.params.forEach((p, i) => {
         const v = this.declare({ name: p.name, type: p.type, isArray: false, arrayLen: null, init: null, pos: p.pos });
+        if (v.struct) {
+          this.writeStruct(v, values[i]); // uma cópia da struct: o parâmetro recebe o valor de cada campo
+          return;
+        }
         v.values[0] = values[i];
         if (isPtr(p.type)) markArray(v, 0, args[i].arr);
       });
@@ -1245,7 +1349,7 @@
       Object.assign(this.s.calls[id], { done: true, ret: r, end: ++this.s.clock,
         vars: vars.slice(from).map((v) => ({ ...v, values: [...v.values] })) });
       for (const v of vars.splice(from)) {
-        this.s.dead.push({ name: v.name, addr: v.addr, end: v.addr + sizeOf(v.type) * v.values.length, fn: n.name });
+        this.s.dead.push({ name: v.name, addr: v.addr, end: v.addr + this.bytesOf(v), fn: n.name });
       }
       return r || { v: 0, t: INT_T };
     }
@@ -1398,6 +1502,17 @@
     /** O tipo de uma expressão que designa memória (ou de um cast), sem executar; null nas outras. */
     typeOf(n) {
       if (n.k === 'cast') return n.type;
+      if (n.k === 'member') {
+        let t = this.typeOf(n.e);
+        if (!t) return null;
+        if (n.arrow) {
+          if (t.ptr !== 1) return null;
+          t = pointee(t);
+        }
+        const def = isStruct(t) && this.s.types[t.struct];
+        const f = def && def.fields.find((x) => x.name === n.name);
+        return f ? (f.isArray ? pointerTo(f.type) : f.type) : null;
+      }
       if (n.k === 'call') return n.user && this.s.funcs[n.name] ? this.s.funcs[n.name].ret : null;
       if (n.k === 'var') {
         const all = [...this.scope(), ...(this.s.exit && !this.fn ? this.s.exit.names : []),
@@ -1490,7 +1605,38 @@
       return val;
     }
 
+    /** O tamanho de um tipo, e o de uma variável, em bytes. */
+    size(t) { return sizeOf(t, this.s); }
+    bytesOf(v) { return bytesOf(this.s, v); }
+
+    /** O valor de uma posição de memória: o de uma célula, ou o de uma struct inteira (as células dela). */
+    valueOf(c, pos) {
+      if (c.v.struct) {
+        return { v: leavesOf(this.s, c.v).map((x) => x.v.values[x.idx]), t: c.v.type };
+      }
+      return { v: this.read(c, pos), t: c.v.type, arr: fromArray(c.v, c.idx) };
+    }
+
+    /** Copia um valor struct (as células, em ordem) para a struct rec. Copiar campos sem valor também vale. */
+    writeStruct(rec, values) {
+      leavesOf(this.s, rec).forEach((c, i) => {
+        c.v.values[c.idx] = values[i];
+        this.changed.add(cellId(c));
+      });
+    }
+
+    assignStruct(rec, r, pos) {
+      if (!isStruct(r.t) || r.t.struct !== rec.type.struct) {
+        throw new CError(`tipos incompatíveis: ${rec.name} é ${typeName(rec.type)}, mas o valor é ${typeName(r.t)}`, pos);
+      }
+      this.writeStruct(rec, r.v);
+    }
+
     assignCell(cell, r, pos) {
+      if (cell.v.struct) {
+        this.assignStruct(cell.v, r, pos);
+        return;
+      }
       cell.v.values[cell.idx] = this.coerce(r, cell.v.type, cellName(cell), pos);
       if (isPtr(cell.v.type)) markArray(cell.v, cell.idx, r.arr);
       this.changed.add(cellId(cell));
@@ -1498,6 +1644,10 @@
 
     /** O valor r convertido para o tipo target, ou um erro se não couber nele. what: quem recebe. */
     coerce(r, target, what, pos) {
+      if (isStruct(target) || isStruct(r.t)) {
+        if (isStruct(target) && isStruct(r.t) && r.t.struct === target.struct) return r.v;
+        throw new CError(`tipos incompatíveis: ${what} é ${typeName(target)}, mas o valor é ${typeName(r.t)}`, pos);
+      }
       if (isPtr(target)) {
         if (isPtr(r.t)) {
           if (!sameType(r.t, target)) {
@@ -1544,7 +1694,8 @@
         if (len > MAX_ARRAY) throw new CError(`use arrays de até ${MAX_ARRAY} posições, para caber na tela`, d.pos);
       }
 
-      const es = sizeOf(d.type);
+      if (isStruct(d.type)) return this.declareStruct(d, len);
+      const es = this.size(d.type);
       const addr = Math.ceil(this.s.nextAddr / es) * es; // alinhamento
       const hidden = this.scope().filter((v) => v.name === d.name).length;
       // na tela, a variável de uma função leva o nome dela: soma.x; na recursão, o nível também: fat@2.n
@@ -1595,8 +1746,165 @@
       return v;
     }
 
+    /** O id de uma variável nova: o nome, com a função (soma.x), o nível da recursão (fat@2.n) e #2 se esconde outra. */
+    newId(name) {
+      const hidden = this.scope().filter((v) => v.name === name).length;
+      let fnId = this.fn;
+      if (fnId) {
+        const level = this.s.calls.filter((c) => !c.done && c.fn === fnId).length;
+        if (level > 1) fnId += `@${level}`;
+      }
+      return (fnId ? `${fnId}.` : '') + (hidden ? `${name}#${hidden + 1}` : name);
+    }
+
+    /** Uma variável struct (ou um array delas): o registro dela e, logo depois, os campos. */
+    declareStruct(d, len) {
+      const def = this.s.types[d.type.struct];
+      const addr = Math.ceil(this.s.nextAddr / def.align) * def.align;
+      const owner = {};
+      if (this.fn) {
+        owner.fn = this.fn;
+        const c = openCall(this.s);
+        if (c) owner.call = c.id;
+      }
+      const id = this.newId(d.name);
+      const rec = { name: d.name, id, type: d.type, isArray: d.isArray, addr, values: [], struct: true, count: len, ...owner };
+      this.s.vars.push(rec);
+      // os campos de uma struct, um por um; os de tipo struct têm os seus próprios campos
+      const fill = (r) => {
+        for (const f of this.s.types[r.type.struct].fields) {
+          const at = r.addr + f.offset;
+          const kid = { name: `${r.name}.${f.name}`, id: `${r.id}.${f.name}`, label: f.name, parent: r.id, type: f.type, isArray: f.isArray, addr: at, ...owner };
+          if (isStruct(f.type)) {
+            Object.assign(kid, { values: [], struct: true, count: f.len });
+            this.s.vars.push(kid);
+            if (f.isArray) elements(kid);
+            else fill(kid);
+          } else {
+            kid.values = new Array(f.len).fill(undefined);
+            this.s.vars.push(kid);
+          }
+        }
+      };
+      const elements = (arr) => {
+        const size = this.size(arr.type);
+        for (let i = 0; i < arr.count; i++) {
+          const el = { name: `${arr.name}[${i}]`, id: `${arr.id}[${i}]`, label: `[${i}]`, parent: arr.id, type: arr.type,
+            isArray: false, addr: arr.addr + i * size, values: [], struct: true, count: 1, ...owner };
+          this.s.vars.push(el);
+          fill(el);
+        }
+      };
+      if (d.isArray) elements(rec);
+      else fill(rec);
+      this.s.nextAddr = addr + def.size * len;
+      this.created.add(id);
+      if (d.init) this.initStruct(rec, d.init, d.pos);
+      return rec;
+    }
+
+    /** Inicializa uma struct, ou um array delas, com { ... } ou com outra struct. */
+    initStruct(rec, init, pos) {
+      if (init.k !== 'list') {
+        if (rec.isArray) throw new CError(`use { ... } para inicializar o array ${rec.name}`, pos);
+        this.assignStruct(rec, this.eval(init), init.pos);
+        return;
+      }
+      const kids = kidsOf(this.s, rec);
+      if (init.items.length > kids.length) {
+        throw new CError(rec.isArray ? `valores demais para ${rec.name}[${rec.count}]` : `valores demais: ${typeName(rec.type)} tem ${kids.length} ${kids.length === 1 ? 'campo' : 'campos'}`, init.pos);
+      }
+      kids.forEach((k, i) => {
+        const item = init.items[i];
+        if (!item) {
+          // o que falta numa lista começa com zero, como no C
+          for (const c of k.struct ? leavesOf(this.s, k) : k.values.map((_, idx) => ({ v: k, idx }))) {
+            c.v.values[c.idx] = convert(0, c.v.type);
+            this.changed.add(cellId(c));
+          }
+          return;
+        }
+        if (rec.isArray && item.k !== 'list' && !(item.k === 'var' || item.k === 'call' || item.k === 'member' || item.k === 'index')) {
+          throw new CError(`cada elemento de ${rec.name} é uma struct: use chaves, como {{1, 2}, {3, 4}}`, item.pos);
+        }
+        if (k.struct) this.initStruct(k, item, pos);
+        else if (k.isArray) this.initArray(k, item, pos);
+        else if (item.k === 'list') throw new CError(`${k.name} não é uma struct nem um array: use um único valor`, item.pos);
+        else this.assignCell({ v: k, idx: 0 }, this.eval(item), item.pos);
+      });
+    }
+
+    /** Um campo array, com { ... } ou "texto". */
+    initArray(v, init, pos) {
+      const len = v.values.length;
+      if (init.k === 'str') {
+        if (v.type.base !== 'char' || v.type.ptr) throw new CError('texto entre aspas só inicializa arrays de char', init.pos);
+        if (init.v.length > len) throw new CError(`o texto não cabe em ${v.name}[${len}]`, init.pos);
+        for (let i = 0; i < len; i++) v.values[i] = i < init.v.length ? convert(init.v.charCodeAt(i), v.type) : 0;
+        return;
+      }
+      if (init.k !== 'list') throw new CError(`use { ... } para inicializar o array ${v.name}`, pos);
+      if (init.items.length > len) throw new CError(`valores demais para ${v.name}[${len}]`, init.pos);
+      for (let i = 0; i < len; i++) {
+        const item = init.items[i];
+        if (item && item.k === 'list') throw new CError('chaves dentro de chaves só servem para structs', item.pos);
+        this.assignCell({ v, idx: i }, item ? this.eval(item) : { v: 0, t: INT_T }, pos);
+      }
+    }
+
+    /** O campo de e.campo ou de p->campo: a variável dele. */
+    member(n) {
+      let rec;
+      if (n.arrow) {
+        const p = this.eval(n.e);
+        if (isStruct(p.t)) throw new CError(`${typeName(p.t)} não é um ponteiro: use . no lugar de ->, como ${exprText(n.e)}.${n.name}`, n.pos);
+        if (p.t.ptr !== 1 || p.t.base !== 'struct') throw new CError('o -> serve para ponteiros para struct, como p->x', n.pos);
+        rec = this.deref(p.v, p.t, n.pos).v;
+      } else {
+        const c = this.lvalue(n.e, true);
+        const t = c.v.type;
+        if (!c.v.struct && t.ptr === 1 && t.base === 'struct') {
+          throw new CError(`${exprText(n.e)} é um ponteiro para ${typeName(pointee(t))}: use ->, como ${exprText(n.e)}->${n.name}`, n.pos);
+        }
+        if (c.v.struct && c.v.isArray && c.idx > 0) {
+          throw new CError(`índice ${c.idx} fora dos limites de ${c.v.name} (índices válidos: 0 a ${c.v.count - 1})`, n.pos);
+        }
+        if (!c.v.struct || c.v.isArray) {
+          throw new CError(`${c.v.struct ? `${c.v.name} é um array de structs: escolha uma, como ${c.v.name}[0].${n.name}` : `${cellName(c)} não é uma struct`}`, n.pos);
+        }
+        rec = c.v;
+      }
+      const kid = this.s.vars.find((v) => v.parent === rec.id && v.label === n.name);
+      if (!kid) {
+        const names = this.s.types[rec.type.struct].fields.map((f) => f.name);
+        throw new CError(`${typeName(rec.type)} não tem o campo '${n.name}' (os campos são ${names.join(', ').replace(/, ([^,]*)$/, ' e $1')})`, n.pos);
+      }
+      return kid;
+    }
+
+    /** O elemento de um array de structs: v[i], ou p[i] com p apontando para um deles. */
+    structIndex(base, i, n, forAddress) {
+      const start = this.deref(base.v, base.t, n.pos).v;
+      const arr = start.parent && this.s.vars.find((v) => v.id === start.parent && v.isArray);
+      const elems = arr ? kidsOf(this.s, arr) : [start];
+      const k = elems.indexOf(start) + i.v;
+      if (forAddress && arr && k === elems.length) return { v: arr, idx: k }; // logo depois do fim: só o endereço
+      if (k < 0 || k >= elems.length) {
+        const range = arr ? ` (índices válidos: 0 a ${elems.length - 1})` : '';
+        throw new CError(`índice ${i.v} fora dos limites de ${arr ? arr.name : start.name}${range}`, n.pos);
+      }
+      return { v: elems[k], idx: 0 };
+    }
+
     /** Resolve uma expressão que designa uma posição de memória. */
     lvalue(n, forAddress = false) {
+      if (n.k === 'member') {
+        const kid = this.member(n);
+        if (kid.isArray && !forAddress) {
+          throw new CError(`não dá para atribuir a um array inteiro: use ${kid.name}[i] = ...`, n.pos);
+        }
+        return { v: kid, idx: 0 };
+      }
       if (n.k === 'var') {
         const v = this.find(n.name, n.pos);
         if (v.isArray && !forAddress) {
@@ -1609,6 +1917,7 @@
         const i = this.eval(n.i);
         if (!isPtr(base.t)) throw new CError('só dá para usar [ ] em arrays e ponteiros', n.pos);
         if (isPtr(i.t) || isFloatT(i.t)) throw new CError('o índice precisa ser um inteiro', n.pos);
+        if (base.t.ptr === 1 && base.t.base === 'struct') return this.structIndex(base, i, n, forAddress);
         const start = this.deref(base.v, base.t, n.pos);
         const idx = start.idx + i.v;
         // &v[n] num array de n posições é o endereço logo depois do fim: vale formar, como v + n, mas não ler
@@ -1629,6 +1938,11 @@
 
     deref(addr, ptrType, pos) {
       if (addr === 0) throw new CError('acesso por ponteiro NULL (num programa real: segmentation fault)', pos);
+      const want = pointee(ptrType);
+      if (isStruct(want)) {
+        const rec = recordAt(this.s, addr, want.struct);
+        if (rec) return { v: rec, idx: 0 };
+      }
       const c = cellAt(this.s, addr);
       const dead = !c && this.s.dead.find((v) => addr >= v.addr && addr < v.end);
       if (dead) {
@@ -1636,7 +1950,6 @@
         throw new CError(`o endereço ${hex(addr)} era da variável '${dead.name}', que deixou de existir ${when}`, pos);
       }
       if (!c) throw new CError(`o endereço ${hex(addr)} não pertence a nenhuma variável`, pos);
-      const want = pointee(ptrType);
       if (!sameType(want, c.v.type)) {
         throw new CError(`o ponteiro espera um ${typeName(want)}, mas ${cellName(c)} é ${typeName(c.v.type)}`, pos);
       }
@@ -1659,22 +1972,27 @@
           }
           const v = this.find(n.name, n.pos);
           if (v.isArray) return { v: v.addr, t: pointerTo(v.type), arr: true }; // o array "vira" ponteiro
-          return { v: this.read({ v, idx: 0 }, n.pos), t: v.type, arr: fromArray(v, 0) };
+          return this.valueOf({ v, idx: 0 }, n.pos);
         }
-        case 'index': {
-          const c = this.lvalue(n);
-          return { v: this.read(c, n.pos), t: c.v.type, arr: fromArray(c.v, c.idx) };
+        case 'member': {
+          const kid = this.member(n);
+          if (kid.isArray) return { v: kid.addr, t: pointerTo(kid.type), arr: true };
+          return this.valueOf({ v: kid, idx: 0 }, n.pos);
         }
+        case 'index':
+          return this.valueOf(this.lvalue(n), n.pos);
         case 'assign': {
           const c = this.lvalue(n.lhs);
+          if (c.v.struct && n.op !== '=') throw new CError(`o ${n.op} não funciona com structs: só dá para copiar uma inteira, com =`, n.pos);
           let r = this.eval(n.rhs);
           if (n.op !== '=') r = this.binop(n.op.slice(0, -1), { v: this.read(c, n.pos), t: c.v.type }, r, n.pos);
           this.assignCell(c, r, n.pos);
-          return { v: c.v.values[c.idx], t: c.v.type, arr: fromArray(c.v, c.idx) };
+          return this.valueOf(c, n.pos);
         }
         case 'preinc':
         case 'postinc': {
           const c = this.lvalue(n.e);
+          if (c.v.struct) throw new CError(`o ${n.op} não funciona com structs`, n.pos);
           const t = c.v.type;
           const old = this.read(c, n.pos);
           this.assignCell(c, this.binop(n.op === '++' ? '+' : '-', { v: old, t }, { v: 1, t: INT_T }, n.pos), n.pos);
@@ -1683,13 +2001,11 @@
         case 'unary': {
           if (n.op === '&') {
             const c = this.lvalue(n.e, true);
-            return { v: c.v.addr + c.idx * sizeOf(c.v.type), t: pointerTo(c.v.type), arr: c.v.isArray };
+            return { v: c.v.addr + c.idx * this.size(c.v.type), t: pointerTo(c.v.type), arr: c.v.isArray };
           }
-          if (n.op === '*') {
-            const c = this.lvalue(n);
-            return { v: this.read(c, n.pos), t: c.v.type, arr: fromArray(c.v, c.idx) };
-          }
+          if (n.op === '*') return this.valueOf(this.lvalue(n), n.pos);
           const r = this.eval(n.e);
+          if (isStruct(r.t)) throw new CError(`o operador '${n.op}' não funciona com structs`, n.pos);
           if (n.op === '!') return { v: r.v ? 0 : 1, t: INT_T };
           if (isPtr(r.t)) throw new CError(`o operador '${n.op}' não funciona com ponteiros`, n.pos);
           const t = promote(r.t);
@@ -1700,22 +2016,23 @@
         }
         case 'cast': {
           const r = this.eval(n.e);
+          if (isStruct(r.t) || isStruct(n.type)) throw new CError('não dá para converter structs com cast', n.pos);
           if (isPtr(n.type) && isFloatT(r.t)) throw new CError('não dá para converter um número real em ponteiro', n.pos);
           if (isPtr(r.t) && isFloatT(n.type)) throw new CError('não dá para converter um ponteiro em número real', n.pos);
           return { v: convert(r.v, n.type), t: n.type, arr: r.arr };
         }
         case 'sizeofType':
-          return { v: sizeOf(n.type), t: SIZE_T };
+          return { v: this.size(n.type), t: SIZE_T };
         case 'sizeofExpr': {
           if (n.e.k === 'var') {
             const v = this.find(n.e.name, n.e.pos);
-            return { v: sizeOf(v.type) * v.values.length, t: SIZE_T };
+            return { v: this.bytesOf(v), t: SIZE_T };
           }
           // sizeof não executa a expressão: avalia numa cópia descartável
           const copy = new Exec(cloneState(this.s));
           Object.assign(copy, { fn: this.fn, frameFrom: this.frameFrom, ctlFrom: this.ctlFrom, calls: [...this.calls] });
           const r = copy.eval(n.e);
-          return { v: sizeOf(r.t), t: SIZE_T };
+          return { v: this.size(r.t), t: SIZE_T };
         }
         case 'call':
           return this.call(n);
@@ -1761,6 +2078,8 @@
 
     call(n) {
       if (n.user) return this.callUser(n);
+      const whole = n.args.find((a) => { const t = this.typeOf(a); return t && isStruct(t); });
+      if (whole && n.name !== 'printf') throw new CError(`a função ${n.name} não recebe structs`, whole.pos);
       const lib = FUNC_LIB[n.name];
       if (lib === 'math.h') return this.callMath(n);
       if (lib === 'string.h') return this.callString(n);
@@ -1973,7 +2292,7 @@
       const r = this.eval(a);
       if (!isPtr(r.t)) throw new CError(`o ${this.ordinal(i)} argumento de ${n.name} precisa ser um endereço, como v ou &x`, a.pos);
       const start = this.deref(r.v, r.t, a.pos);
-      return { r, start, es: sizeOf(start.v.type), room: start.v.values.length - start.idx };
+      return { r, start, es: this.size(start.v.type), room: start.v.values.length - start.idx };
     }
 
     memCount(n, m, bytes) {
@@ -2206,6 +2525,8 @@
       const fmt = fmtNode.k === 'str' ? fmtNode.v : this.readString(this.eval(fmtNode), fmtNode.pos, 'o formato do printf');
       // avalia todos os argumentos antes, como o C faz antes de chamar a função
       const args = rest.map((a) => ({ ...(a.k === 'str' ? { str: a.v, t: pointerTo({ ...INT_T, base: 'char' }) } : this.eval(a)), pos: a.pos }));
+      const whole = args.find((a) => isStruct(a.t));
+      if (whole) throw new CError(`o printf não imprime uma struct inteira: imprima campo a campo, como ${exprText(rest[args.indexOf(whole)])}.x`, whole.pos);
       let ai = 0;
       const nextArg = (spec) => {
         if (ai >= args.length) throw new CError(`faltou um argumento para o ${spec} do printf`, n.pos);
@@ -2315,6 +2636,10 @@
     }
 
     binop(op, a, b, pos) {
+      if (isStruct(a.t) || isStruct(b.t)) {
+        if (op === '==' || op === '!=') throw new CError(`structs não se comparam com ${op}: compare campo a campo, como a.x ${op} b.x`, pos);
+        throw new CError(`o operador '${op}' não funciona com structs`, pos);
+      }
       const cmp = { '==': (x, y) => x === y, '!=': (x, y) => x !== y, '<': (x, y) => x < y, '<=': (x, y) => x <= y, '>': (x, y) => x > y, '>=': (x, y) => x >= y };
       const pa = isPtr(a.t);
       const pb = isPtr(b.t);
@@ -2323,15 +2648,15 @@
         if (op === '+' && pa !== pb) {
           const [p, i] = pa ? [a, b] : [b, a];
           if (isFloatT(i.t)) throw new CError('só dá para somar inteiros a um ponteiro', pos);
-          return { v: p.v + i.v * sizeOf(pointee(p.t)), t: p.t, arr: true };
+          return { v: p.v + i.v * this.size(pointee(p.t)), t: p.t, arr: true };
         }
         if (op === '-' && pa && !pb) {
           if (isFloatT(b.t)) throw new CError('só dá para subtrair inteiros de um ponteiro', pos);
-          return { v: a.v - b.v * sizeOf(pointee(a.t)), t: a.t, arr: true };
+          return { v: a.v - b.v * this.size(pointee(a.t)), t: a.t, arr: true };
         }
         if (op === '-' && pa && pb) {
           if (!sameType(a.t, b.t)) throw new CError('só dá para subtrair ponteiros do mesmo tipo', pos);
-          return { v: (a.v - b.v) / sizeOf(pointee(a.t)), t: LONG_T };
+          return { v: (a.v - b.v) / this.size(pointee(a.t)), t: LONG_T };
         }
         throw new CError(`a operação '${op}' não faz sentido com ponteiros`, pos);
       }
@@ -2424,6 +2749,7 @@
     const trimmed = line.trim();
     if (!trimmed) return { ok: true, state, created: [], changed: [], printed: '', ignored: true };
     if (trimmed.startsWith('#')) return include(state, line);
+    if (state.structDef || STRUCT_OPEN.test(trimmed)) return runStructLine(state, line);
     if (state.pending) return runDefLine(state, line, input);
     if (IGNORED.some((r) => r.test(trimmed)) || (trimmed === '}' && !state.ctl.length)) {
       const next = cloneState(state);
@@ -2458,7 +2784,7 @@
       return { ...success(), group: state.lines };
     };
     try {
-      const stmts = new Parser(line, state.libs).parseProgram();
+      const stmts = new Parser(line, state.libs, state.types).parseProgram();
       found = scanCalls(stmts, state.funcs, { fn: null, writing: [], vars: new Set(state.vars.map((v) => v.name)) });
       indent = indentOf(state, line);
       ex.run(stmts, state.lines, indent);
@@ -2501,7 +2827,7 @@
     let indent = 0;
     const lead = line.length - line.trimStart().length;
     try {
-      const parser = new Parser(line, state.libs);
+      const parser = new Parser(line, state.libs, state.types);
       let stmts;
       if (need) {
         const h = parser.parseHeader();
@@ -2531,7 +2857,7 @@
       const foreign = {};
       for (const v of p.base.vars) foreign[v.name] = 'main';
       for (const x of defs.slice(0, -1)) for (const v of x.ctl.flatMap((fr) => fr.names || [])) foreign[v.name] = x.name;
-      const check = new Exec({ ...createState(), libs: state.libs, funcs, ctl: d.ctl, foreign });
+      const check = new Exec({ ...createState(), libs: state.libs, types: state.types, funcs, ctl: d.ctl, foreign });
       check.fn = name;
       check.visit(at);
       for (const st of stmts) {
@@ -2568,7 +2894,7 @@
       return next;
     };
     try {
-      ex.run(new Parser(p.src, p.base.libs).parseProgram(), p.line, p.indent);
+      ex.run(new Parser(p.src, p.base.libs, p.base.types).parseProgram(), p.line, p.indent);
     } catch (e) {
       if (e instanceof Suspend) {
         ex.endVisit(true);
@@ -2595,6 +2921,141 @@
       ok: true, state: next, created: all('created'), changed: all('changed'), printed: '', indent, trace: ex.trace,
       input: ownInput(ex), group: p.line, fn: name,
     };
+  }
+
+  // ---------------------------------------------------------------- structs
+
+  /*
+   * Uma linha como struct Ponto {, typedef struct { ou typedef struct Ponto { começa a definição de uma
+   * struct. Ela fica no começo do programa, antes das funções, e as linhas seguintes são os campos, até o
+   * }; (ou } Nome; num typedef), que a termina. Daí em diante, o código continua onde estava. Enquanto isso,
+   * state.structDef é a struct sendo definida: { tag, typedef, fields }.
+   * A definição pronta, em state.types: { key, tag, alias, fields: [{ name, type, isArray, len, offset }], size, align }.
+   * Os campos ficam alinhados como no C: cada um num endereço múltiplo do tamanho do seu tipo.
+   */
+  const STRUCT_OPEN = /^(typedef\s+)?struct\b[^;=()]*\{/;
+
+  function runStructLine(state, line) {
+    const lead = line.length - line.trimStart().length;
+    const p = new Parser(line, state.libs, state.types, state.structDef);
+    let def = state.structDef && { ...state.structDef, fields: [...state.structDef.fields] };
+    const opens = !def;
+    let closed = null;
+    try {
+      if (!def) {
+        const typedef = !!p.accept('typedef');
+        p.expect('struct');
+        let tag = null;
+        if (p.peek().k === 'id') {
+          const t = p.next();
+          if (KEYWORDS.has(t.v)) throw new CError(`'${t.v}' é uma palavra reservada e não pode ser nome de struct`, t.pos);
+          if (Object.hasOwn(state.types, `struct ${t.v}`)) throw new CError(`a struct ${t.v} já foi definida`, t.pos);
+          tag = t.v;
+        }
+        if (!tag && !typedef) throw new CError('dê um nome à struct, como struct Ponto {', p.peek().pos);
+        p.expect('{', `abra os campos da struct com { no fim da linha, como ${typedef ? 'typedef ' : ''}struct ${tag || ''}${tag ? ' ' : ''}{`);
+        def = { tag, typedef, fields: [], line: state.lines };
+        p.open = def;
+      }
+      while (p.peek().k !== 'eof' && !closed) {
+        if (p.is('}')) closed = closeStruct(p, def, state);
+        else structField(p, def, state);
+      }
+    } catch (e) {
+      if (e instanceof CError) return { ok: false, error: e.message, col: e.col === undefined ? lead : e.col, line: state.lines };
+      throw e;
+    }
+    const next = cloneState(state);
+    next.lines++;
+    if (closed) {
+      next.types = { ...state.types, [closed.key]: closed };
+      if (closed.alias) next.types[closed.alias] = closed;
+      next.structDef = null;
+    } else {
+      next.structDef = def;
+    }
+    const name = def.tag ? `struct ${def.tag}` : closed ? closed.alias : null;
+    return {
+      ok: true, state: next, created: [], changed: [], printed: '',
+      struct: { name, opens, closes: !!closed, indent: opens || line.trim().startsWith('}') ? 0 : 1 },
+    };
+  }
+
+  /** Um campo da struct: int x;, char nome[20]; ou int x, y; */
+  function structField(p, def, state) {
+    const t = p.peek();
+    if (!p.isTypeAt()) throw new CError('cada campo da struct tem um tipo e um nome, como int x;', t.pos);
+    if (t.v === 'void') throw new CError('um campo não pode ser void', t.pos);
+    const base = p.parseBaseType();
+    do {
+      let ptr = 0;
+      while (p.accept('*')) ptr++;
+      const type = { ...base, ptr };
+      if (type.self && !ptr) throw new CError(`a struct não pode ter um campo dela mesma: use um ponteiro, como struct ${def.tag} *prox;`, t.pos);
+      delete type.self;
+      const name = p.peek();
+      if (name.k !== 'id') throw new CError('esperava o nome do campo', name.pos);
+      if (KEYWORDS.has(name.v)) throw new CError(`'${name.v}' é uma palavra reservada e não pode ser nome de campo`, name.pos);
+      if (def.fields.some((f) => f.name === name.v)) throw new CError(`a struct já tem um campo '${name.v}'`, name.pos);
+      p.next();
+      let len = 1;
+      let isArray = false;
+      if (p.accept('[')) {
+        isArray = true;
+        const n = p.peek();
+        if (n.k !== 'num' || n.isFloat) throw new CError(`o tamanho do array ${name.v} é um número inteiro, como ${name.v}[10]`, n.pos);
+        p.next();
+        len = n.v;
+        if (len <= 0) throw new CError('o tamanho do array precisa ser maior que zero', n.pos);
+        if (len > MAX_ARRAY) throw new CError(`use arrays de até ${MAX_ARRAY} posições, para caber na tela`, n.pos);
+        p.expect(']', "faltou fechar o [ com ']'");
+        if (p.is('[')) throw new CError('arrays de várias dimensões ainda não são suportados', p.peek().pos);
+      }
+      if (p.is('=')) throw new CError('os campos de uma struct não têm valor inicial: o valor vem quando uma variável é declarada', p.peek().pos);
+      if (p.is('(')) throw new CError('uma struct guarda dados, e não funções', p.peek().pos);
+      def.fields.push({ name: name.v, type, isArray, len });
+    } while (p.accept(','));
+    p.expect(';', "faltou o ';' no fim do campo");
+  }
+
+  /** O } que termina a struct: }; ou, num typedef, } Nome; Devolve a definição pronta. */
+  function closeStruct(p, def, state) {
+    const close = p.next();
+    if (!def.fields.length) throw new CError('a struct precisa de pelo menos um campo antes do }', close.pos);
+    let alias = null;
+    if (def.typedef) {
+      const t = p.peek();
+      if (t.k !== 'id') throw new CError(`num typedef, o nome do tipo vem depois do }, como } ${def.tag || 'Ponto'};`, t.pos);
+      if (KEYWORDS.has(t.v)) throw new CError(`'${t.v}' é uma palavra reservada e não pode ser nome de tipo`, t.pos);
+      if (Object.hasOwn(state.types, t.v)) throw new CError(`o tipo ${t.v} já existe`, t.pos);
+      if (state.funcs[t.v]) throw new CError(`${t.v} já é o nome de uma função`, t.pos);
+      p.next();
+      alias = t.v;
+    } else if (p.peek().k === 'id') {
+      throw new CError(`declarar variáveis junto com a struct ainda não é suportado: termine com }; e declare depois, como struct ${def.tag} ${p.peek().v};`, p.peek().pos);
+    }
+    p.expect(';', alias ? `faltou o ';' depois de ${alias}` : "faltou o ';' depois do }: a definição de uma struct termina com };");
+    if (p.peek().k !== 'eof') throw new CError('a struct terminou: continue na próxima linha', p.peek().pos);
+    // os endereços dos campos, com o alinhamento do C
+    const key = def.tag ? `struct ${def.tag}` : alias;
+    const types = { ...state.types, [key]: { size: POINTER_SIZE, align: POINTER_SIZE } }; // só para medir ponteiros para ela
+    let offset = 0;
+    let align = 1;
+    const fields = def.fields.map((f) => {
+      const a = alignOf(f.type, { types });
+      offset = Math.ceil(offset / a) * a;
+      const field = { ...f, offset };
+      offset += sizeOf(f.type, { types }) * f.len;
+      align = Math.max(align, a);
+      return field;
+    });
+    return { key, tag: def.tag, alias, fields, size: Math.ceil(offset / align) * align, align, line: def.line };
+  }
+
+  /** Para a tela: a struct sendo definida, { name, typedef, fields }, ou null. */
+  function structOpen(state) {
+    const d = state.structDef;
+    return d && { name: d.tag, typedef: d.typedef, fields: d.fields.length };
   }
 
   /** Linha com #: só #include de uma das bibliotecas permitidas. Sucesso traz included: 'math.h'. */
@@ -2665,8 +3126,15 @@
   /** Como mostrar um valor na tela: { text, sub?, target?, garbage? } */
   function formatValue(state, v, type) {
     if (v === undefined) return { text: '?', garbage: true };
+    if (isStruct(type)) {
+      // um valor struct inteiro, como o argumento de uma chamada: {1, 2}
+      const types = leafTypes(state, type);
+      return { text: `{${v.map((x, i) => formatValue(state, x, types[i]).text).join(', ')}}` };
+    }
     if (type.ptr > 0) {
       if (v === 0) return { text: 'NULL' };
+      const rec = type.ptr === 1 && type.base === 'struct' && recordAt(state, v, type.struct);
+      if (rec) return { text: hex(v), target: rec.name };
       const c = cellAt(state, v);
       return { text: hex(v), target: c ? cellName(c) : null };
     }
@@ -2679,7 +3147,7 @@
     return { text: String(v) };
   }
 
-  const api = { createState, runLine, indentOf, writing, isConstant, formatValue, cellAt, arrayFrom, typeName, sizeOf, hex, termOf, callsOf };
+  const api = { createState, runLine, indentOf, writing, structOpen, isConstant, formatValue, cellAt, arrayFrom, bytesOf, typeName, sizeOf, hex, termOf, callsOf };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CMem = api;
 })(typeof window !== 'undefined' ? window : globalThis);

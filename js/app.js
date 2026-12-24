@@ -81,10 +81,16 @@
    */
   function layout() {
     const st = current();
-    const w = C.writing(st);
+    const s = C.structOpen(st);
+    const w = s ? null : C.writing(st); // com uma struct sendo definida, a caixa fica nela
     const items = [{ kind: 'fixed', src: '#include <stdio.h>' }];
     history.forEach((h) => { if (h.include) items.push({ kind: 'fixed', src: h.src.trim(), include: true }); });
-    const linesOf = (fn) => history.flatMap((h, i) => (!h.include && h.res.fn === fn ? [{ kind: 'line', h, i }] : []));
+    // as structs, antes das funções
+    const structs = history.flatMap((h, i) => (h.struct ? [{ kind: 'struct', h, i }] : []));
+    structs.forEach((it) => { if (it.h.struct.opens) it.starts = true; }); // um espaço antes de cada struct
+    items.push(...structs);
+    if (s) items.push({ kind: 'form' });
+    const linesOf = (fn) => history.flatMap((h, i) => (!h.include && !h.struct && h.res.fn === fn ? [{ kind: 'line', h, i }] : []));
     const form = { kind: 'form' };
     for (const fn of st.order) {
       if (w && w.need && w.caller === fn) items.push(form);
@@ -94,8 +100,8 @@
       if (w && !w.need && w.fn === fn) items.push(form);
     }
     if (w && w.need && w.caller === 'main') items.push(form);
-    items.push({ kind: 'fixed', src: 'int main() {', starts: st.order.length > 0 }, ...linesOf(undefined));
-    if (!w) items.push(form);
+    items.push({ kind: 'fixed', src: 'int main() {', starts: st.order.length > 0 || structs.length > 0 }, ...linesOf(undefined));
+    if (!w && !s) items.push(form);
     items.push({ kind: 'end', src: '}' });
     items.forEach((it, k) => { it.n = k + 1; });
     return items;
@@ -107,7 +113,7 @@
    * é escrita, cada linha executa de novo a linha que a chamou (as do mesmo group): só vale a última.
    */
   const steps = () => {
-    const all = history.filter((h) => !h.include).map((h) => h.res);
+    const all = history.filter((h) => !h.include && !h.struct).map((h) => h.res);
     if (waiting) all.push(waiting.res);
     const later = new Set();
     const kept = [];
@@ -147,7 +153,7 @@
 
   const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-  const TOKEN_RE = /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)|\b(0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*)\b|\b(bool|_Bool|true|false|int|char|short|long|float|double|unsigned|signed|const|void|return|if|else|while|for|sizeof|NULL|main)\b|\b([A-Za-z_]\w*)\b(?=\s*\()/g;
+  const TOKEN_RE = /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)|\b(0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*)\b|\b(bool|_Bool|true|false|int|char|short|long|float|double|unsigned|signed|const|void|return|if|else|while|for|sizeof|NULL|main|struct|typedef)\b|\b([A-Za-z_]\w*)\b(?=\s*\()/g;
 
   function highlight(src) {
     return escapeHtml(src).replace(TOKEN_RE, (m, com, str, num, kw) => {
@@ -209,7 +215,7 @@
     const all = sts[sts.length - 1].in + (input || '');
     const used = all.slice(0, all.length - res.state.in.length);
     const read = used && (used.trimStart() || used).replace(/\n?$/, '\n');
-    hist.push({ src, ignored: !!res.ignored, include: res.included || null, res, given: input, read });
+    hist.push({ src, ignored: !!res.ignored, include: res.included || null, struct: res.struct || null, res, given: input, read });
     sts.push(res.state);
   }
 
@@ -591,8 +597,10 @@
   function indentInput() {
     const st = current();
     const w = C.writing(st);
-    els.input.style.paddingLeft = `${4 * (C.indentOf(st, els.input.value) + (w ? 0 : 1))}ch`;
-    if (w) els.input.placeholder = w.need ? w.hint : w.depth > 1 ? '} fecha o bloco' : `} termina ${w.fn}`;
+    const s = C.structOpen(st);
+    els.input.style.paddingLeft = `${4 * (C.indentOf(st, els.input.value) + (w || s ? 0 : 1))}ch`;
+    if (s) els.input.placeholder = !s.fields ? 'int x;' : s.typedef ? `} ${s.name || 'Nome'};` : '};';
+    else if (w) els.input.placeholder = w.need ? w.hint : w.depth > 1 ? '} fecha o bloco' : `} termina ${w.fn}`;
     else els.input.placeholder = st.ctl.some((f) => f.k === 'block') ? '} fecha o bloco' : 'int evair = 42;';
   }
 
@@ -602,14 +610,15 @@
     els.lines.after(els.form); // a caixa volta para o lugar dela antes de redesenhar a lista
     els.lines.innerHTML = '';
     const items = layout();
-    const writing = !!C.writing(current());
+    // a caixa fica entre as linhas enquanto uma função ou uma struct é escrita
+    const writing = !!C.writing(current()) || !!C.structOpen(current());
     const newest = history[history.length - 1];
     const newestInclude = newest && newest.include ? newest.src.trim() : null;
     const all = steps();
     const done = step === null ? all.length : step;
     const shown = step ? all[step - 1] : null; // passado adiante para não remontar os passos a cada linha
     let now = done ? all[done - 1].at : -1; // a linha destacada
-    while (history[now] && history[now].include) now++;
+    while (history[now] && (history[now].include || history[now].struct)) now++;
     // se é a próxima linha, ainda não digitada, o destaque vai para a caixa de digitação
     els.form.classList.toggle('is-current', now === history.length);
     // a última visita a cada linha até aqui, e a próxima, se houver
@@ -629,6 +638,20 @@
       if (it.kind === 'end') {
         els.endno.textContent = it.n;
         if (!writing) continue;
+      }
+      if (it.kind === 'struct') {
+        // a definição de uma struct: não executa, só cria o tipo
+        const { h } = it;
+        const li = el('li', 'user struct-line');
+        if (it.starts) li.classList.add('starts');
+        li.append(el('span', 'lineno', String(it.n)));
+        const code = el('code');
+        code.innerHTML = highlight(INDENT.repeat(h.struct.indent) + h.src.trim());
+        li.append(code);
+        if (h.struct.closes) li.append(el('span', 'note', `${h.struct.name} definida`));
+        li.title = 'Definição de uma struct: cria um tipo, sem mudar a memória';
+        els.lines.append(li);
+        continue;
       }
       if (it.kind !== 'line') {
         const li = el('li', 'fixed');
@@ -842,7 +865,7 @@
         // na chamada "..." do erro de recursão sem fim, nenhum status
         const status = call && call.id === elidedCall(st, live) ? '' : top ? (fn === 'main' ? '' : 'em execução') : `esperando ${frames[k + 1].fn}`;
         if (call) {
-          const own = paramsOf(st.vars.filter((v) => v.call === call.id), call);
+          const own = paramsOf(st.vars.filter((v) => v.call === call.id && !v.parent), call);
           own.forEach((v) => params.add(v));
           head.append(call.id === elidedCall(st, live) ? elided() : callHead(st, call, own, (v) => v.id, true));
         } else {
@@ -860,7 +883,7 @@
     for (const [key, cells] of boxes) {
       if (framed && !st.vars.some((v) => keyOf(v) === key && !params.has(v)) && !frames.find((f) => f.key === key).call?.args.length) cells.append(el('p', 'frame-empty', 'sem variáveis'));
     }
-    for (const v of st.vars) if (!params.has(v)) (boxes.get(keyOf(v)) || boxes.get('main')).append(varBox(st, v, v.id, true));
+    for (const v of st.vars) if (!params.has(v) && !v.parent) (boxes.get(keyOf(v)) || boxes.get('main')).append(varBox(st, v, v.id, true));
   }
 
   /**
@@ -879,11 +902,12 @@
       if (c ? c.id === running : running === null) box.classList.add('is-running');
       const head = el('div', 'call-head');
       // as variáveis e as chamadas, na ordem em que apareceram: os endereços só crescem
-      const all = c && c.done ? c.vars : st.vars.filter((v) => (c ? v.call === c.id : v.call === undefined));
+      const pool = c && c.done ? c.vars : st.vars; // os campos das structs ficam aqui
+      const all = (c && c.done ? c.vars : st.vars.filter((v) => (c ? v.call === c.id : v.call === undefined))).filter((v) => !v.parent);
       const own = c ? paramsOf(all, c) : [];
       const keyFor = (v) => `${c ? c.id : 'main'}:${v.id}`;
       if (c) {
-        head.append(c.id === elidedCall(st, live) ? elided() : callHead(st, c, own, keyFor, !c.done));
+        head.append(c.id === elidedCall(st, live) ? elided() : callHead(st, c, own, keyFor, !c.done, pool));
         const by = c.parent === null ? 'main' : calls[c.parent].fn;
         head.title = `Chamada por ${by}`;
       } else {
@@ -892,7 +916,7 @@
       const body = el('div', 'call-body');
       const vars = all.slice(own.length);
       const items = [
-        ...vars.map((v) => ({ at: v.addr, k: 1, node: () => varBox(st, v, keyFor(v), !(c && c.done)) })),
+        ...vars.map((v) => ({ at: v.addr, k: 1, node: () => varBox(st, v, keyFor(v), !(c && c.done), { pool }) })),
         ...calls.filter((d) => d.parent === (c ? c.id : null)).map((d) => ({ at: d.at, k: 0, node: () => block(d) })),
       ].sort((x, y) => x.at - y.at || x.k - y.k);
       if (!items.length && !own.length) body.append(el('p', 'frame-empty', 'sem variáveis'));
@@ -963,12 +987,12 @@
    * O título de uma chamada: o nome da função e, entre parênteses, as caixas dos parâmetros, no lugar
    * dos valores escritos: fat( [n] ). As caixas são as das variáveis, mas não são arrastadas.
    */
-  function callHead(st, c, params, keyFor, live) {
+  function callHead(st, c, params, keyFor, live, pool) {
     const wrap = el('div', 'params');
     wrap.append(el('code', 'call-name', c.fn), el('span', 'paren', '('));
     params.forEach((v, i) => {
       if (i) wrap.append(el('span', 'paren', ','));
-      const box = varBox(st, v, keyFor(v), live);
+      const box = varBox(st, v, keyFor(v), live, { pool });
       box.classList.add('is-param');
       box.title = `Parâmetro de ${c.fn}`;
       wrap.append(box);
@@ -1003,19 +1027,26 @@
    * A caixa de uma variável. key identifica a caixa para o arraste; live diz se ela pode mostrar o
    * que nasceu ou mudou nesta linha (a de uma chamada que já terminou, não).
    */
-  function varBox(st, v, key, live) {
+  /**
+   * Os campos de uma struct ficam dentro da caixa dela. opt.pool: onde estão os campos (st.vars, ou as
+   * variáveis do fim de uma chamada que terminou); opt.field: a caixa é a de um campo; opt.born: a struct
+   * acabou de nascer, e os campos não aparecem como alterados.
+   */
+  function varBox(st, v, key, live, opt = {}) {
     const lit = live && last && !deep; // a memória do erro não destaca o que a última linha mudou
     const created = new Set(lit ? last.created : []);
     const changed = new Set(lit ? last.changed : []);
-    const es = C.sizeOf(v.type);
     const box = el('div', 'var');
     box.dataset.name = key;
-    box.title = 'Arraste para mudar a posição';
+    box.title = opt.field ? `${v.name}, campo de ${v.name.slice(0, v.name.length - v.label.length - (v.label.startsWith('[') ? 0 : 1))}` : 'Arraste para mudar a posição';
+    if (opt.field) box.classList.add('is-field');
     if (v.isArray) box.classList.add('is-array');
     // a animação de nascer é só para linhas novas, não ao navegar na linha do tempo
+    const born = opt.born || created.has(v.id);
     if (created.has(v.id) && !last.replay) box.classList.add('is-new');
-
-    box.append(el('div', 'var-name', v.name));
+    box.append(el('div', 'var-name', opt.field ? v.label : v.name));
+    if (v.struct) return structBox(st, v, key, live, { ...opt, born }, box);
+    const es = C.sizeOf(v.type);
     const row = el('div', 'var-cells');
     v.values.forEach((val, i) => {
       const cell = el('div', 'cell');
@@ -1031,6 +1062,7 @@
         cell.classList.add('is-ptr'); // a cor e o tamanho de ponteiro valem também num bloco que terminou
         if (live) cell.classList.add('is-pointer'); // só destas saem setas
         cell.dataset.target = val;
+        if (v.type.ptr === 1 && v.type.base === 'struct') cell.dataset.stype = v.type.struct; // a seta vai até a caixa da struct
         // logo depois do fim de um array, de onde o ponteiro veio: é o fim dele, e não a variável que começa ali
         const arr = C.arrayFrom(st, val, v.type, v.fromArray && v.fromArray[i]);
         if (arr && !arr.values.length) {
@@ -1048,7 +1080,7 @@
         cell.title = cell.title || `${v.name}[${i}] em ${C.hex(v.addr + i * es)}`;
       }
       const k = v.isArray ? `${v.id}[${i}]` : v.id;
-      if (changed.has(k) && !created.has(v.id)) cell.classList.add('is-changed');
+      if (changed.has(k) && !born) cell.classList.add('is-changed');
       row.append(cell);
     });
     box.append(row);
@@ -1064,6 +1096,29 @@
     return box;
   }
 
+  /** A caixa de uma struct, ou de um array delas: os campos (ou os elementos) dentro de uma moldura. */
+  function structBox(st, v, key, live, opt, box) {
+    box.classList.add('is-struct');
+    box.dataset.addr = v.addr;
+    box.dataset.stype = v.type.struct;
+    const pool = opt.pool || st.vars;
+    const body = el('div', 'struct-body');
+    for (const k of pool.filter((x) => x.parent === v.id)) {
+      body.append(varBox(st, k, `${key}/${k.label}`, live, { pool, field: true, born: opt.born }));
+    }
+    box.append(body);
+    if (!opt.field) {
+      const meta = el('div', 'var-meta');
+      meta.append(
+        el('span', 'type', C.typeName(v.type) + (v.isArray ? `[${v.count}]` : '')),
+        el('span', 'addr', C.hex(v.addr)),
+        el('span', 'size', `${C.bytesOf(st, v)} B`),
+      );
+      box.append(meta);
+    }
+    return box;
+  }
+
   /** Setas dos ponteiros até a célula para onde apontam. */
   function drawArrows() {
     const inner = els.inner;
@@ -1072,7 +1127,9 @@
 
     let out = '<defs><marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>';
     inner.querySelectorAll('.cell.is-pointer').forEach((src) => {
-      const dst = inner.querySelector(`.cell[data-addr="${src.dataset.target}"]`);
+      // um ponteiro para struct aponta para a caixa dela; os outros, para uma célula
+      const dst = (src.dataset.stype && inner.querySelector(`.is-struct:not(.is-array)[data-addr="${src.dataset.target}"][data-stype="${src.dataset.stype}"]`))
+        || inner.querySelector(`.cell[data-addr="${src.dataset.target}"]`);
       if (!dst) return;
       const a = src.getBoundingClientRect();
       const b = dst.getBoundingClientRect();
@@ -1141,7 +1198,8 @@
   let drag = null;
 
   els.cells.addEventListener('pointerdown', (e) => {
-    const box = e.target.closest('.var');
+    let box = e.target.closest('.var');
+    while (box && box.classList.contains('is-field')) box = box.parentElement.closest('.var'); // um campo arrasta a struct
     if (!box || e.button !== 0 || box.classList.contains('is-param')) return; // os parâmetros ficam no título
     e.preventDefault();
     if (!positions.has(box.dataset.name)) pinAll(box.parentElement);
@@ -1193,7 +1251,8 @@
       // com o campo vazio, → aceita a sugestão; de "} fecha o bloco", só o }
       e.preventDefault();
       const tip = els.input.placeholder;
-      els.input.value = tip.startsWith('}') ? '}' : tip;
+      // o fim de uma struct (}; ou } Ponto;) entra inteiro; o de "} fecha o bloco", só o }
+      els.input.value = tip.startsWith('}') && !/^\}\s*\w*;$/.test(tip) ? '}' : tip;
       els.form.classList.remove('has-error');
       indentInput();
       goToEnd();

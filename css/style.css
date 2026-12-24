@@ -641,13 +641,20 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 .call-elided { color: var(--fn); font: 600 15px var(--mono); }
 .var.is-param .var-meta { display: none; } /* tipo, endereço e tamanho só nas outras variáveis */
 .var.is-param { flex-direction: row; align-items: center; gap: 8px; } /* o nome à esquerda da caixa: n = [3] */
-.var.is-param .var-name::after { content: ' ='; color: var(--muted); font-weight: 400; }
+.var.is-param > .var-name::after { content: ' ='; color: var(--muted); font-weight: 400; }
+/* uma struct como parâmetro: os campos, menores, dentro da moldura */
+.var.is-param > .struct-body { padding: 6px 8px; gap: 8px 10px; border-radius: 7px; }
+.var.is-param .is-field > .var-name { font-size: 11px; }
+.var.is-param .is-field.is-array { padding-bottom: 14px; }
+.var.is-param .is-field .cell .idx { bottom: -16px; font-size: 9px; }
 /* a caixa do parâmetro tem metade do tamanho das outras */
 .var.is-param .cell { min-width: 34px; min-height: 26px; padding: 3px 6px; border-radius: 5px; }
 .var.is-param .cell .val { font-size: 13px; }
 .var.is-param .cell.is-ptr .val { font-size: 10px; }
 .var.is-param .cell .sub { font-size: 8px; }
 .call.is-done > .call-head .var { opacity: 0.4; }
+.call.is-done > .call-head .var .var { opacity: 1; } /* a struct já fica apagada: os campos, não de novo */
+.call.is-done .struct-body { border-style: dashed; }
 .call.is-done > .call-head .cell { border-style: dashed; }
 
 .frame-empty { margin: 0; color: var(--faint); font: italic 12px var(--sans); }
@@ -734,6 +741,28 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 }
 
 .var-meta .type { color: var(--kw); }
+
+/* struct: os campos dentro de uma moldura; um array de structs tem uma moldura por elemento */
+.struct-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 14px 18px;
+  padding: 12px 14px 10px;
+  border: 2px solid var(--accent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--cell) 45%, transparent);
+}
+.is-struct.is-array > .struct-body { padding: 8px; gap: 8px; }
+.is-struct.is-array > .struct-body > .is-struct > .struct-body { border-width: 1px; border-color: var(--cell-line); }
+.var.is-field { cursor: inherit; gap: 4px; }
+.var.is-field > .var-name { font-size: 13px; color: var(--muted); }
+.var.is-field .var-meta { font-size: 10px; gap: 6px; }
+.var.is-field .var-meta .size { display: none; }
+.is-field.is-array .var-meta { margin-top: 16px; }
+.is-field .cell { min-width: 52px; min-height: 42px; padding: 4px 8px; }
+.is-field .cell .val { font-size: 15px; }
+.struct-line code { color: var(--text); }
 
 /* destaques do passo atual */
 

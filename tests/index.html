@@ -1066,6 +1066,130 @@
         eq(rest('b'), null);
         eq(of('s'), 'c[0]: ,'); // dois elementos ainda sem valor
       },
+      'struct: definição, em linhas e numa linha só'() {
+        const { state, last } = run(['struct Ponto {', 'int x;', 'int y;', '};']);
+        eq(last.struct.closes, true);
+        const def = state.types['struct Ponto'];
+        eq(def.fields.map((f) => `${f.name}@${f.offset}`).join(), 'x@0,y@4');
+        eq(def.size, 8);
+        eq(state.structDef, null);
+        const one = run(['struct P { char c; int x; double d; };']).state.types['struct P'];
+        eq(one.fields.map((f) => f.offset).join(), '0,4,8'); // alinhamento do C
+        eq(one.size, 16);
+        const td = run(['typedef struct {', 'char nome[10];', 'int idade;', '} Pessoa;']).state.types;
+        eq(td.Pessoa.size, 16);
+        eq(Object.keys(td).join(), 'Pessoa');
+        const both = run(['typedef struct Ponto { int x, y; } Ponto;']).state.types;
+        eq(both.Ponto === both['struct Ponto'], true);
+      },
+      'struct: erros na definição'() {
+        fails([], 'struct {', 'dê um nome');
+        fails(['struct P { int x; };'], 'struct P {', 'já foi definida');
+        fails(['struct P {', 'int x;'], '}', "termina com };");
+        fails(['struct P {'], '};', 'pelo menos um campo');
+        fails(['struct P {', 'int x;'], '} P;', 'declarar variáveis junto');
+        fails(['typedef struct {', 'int x;'], '};', 'o nome do tipo vem depois');
+        fails(['struct P {'], 'int x = 1;', 'não têm valor inicial');
+        fails(['struct P {', 'int x;'], 'char x;', "já tem um campo 'x'");
+        fails(['struct No {'], 'struct No prox;', 'use um ponteiro');
+        run(['struct No {', 'int v;', 'struct No *prox;', '};']); // ponteiro para ela mesma vale
+        fails([], 'struct Q q;', 'não foi definida');
+      },
+      'struct: a definição no meio da main e de uma função não muda o resto'() {
+        const { state } = run(['int a = 1;', 'struct P {', 'int x;', '};', 'int b = a + 1;']);
+        eq(val(state, 'b'), 2);
+        const f = run(['int r = f(2);', 'int f(int n) {', 'struct P {', 'int x;', '};', 'return n * 2;', '}']).state;
+        eq(val(f, 'r'), 4);
+      },
+      'struct: variáveis, campos e inicialização'() {
+        const { state } = run(['struct Ponto { int x; int y; };', 'struct Ponto p = {1, 2};', 'p.x = p.y + 10;', 'struct Ponto q;', 'q = p;', 'q.y++;']);
+        eq(val(state, 'p.x'), 12);
+        eq(val(state, 'q.x'), 12);
+        eq(val(state, 'q.y'), 3);
+        const p = state.vars.find((v) => v.name === 'p');
+        eq(p.struct, true);
+        eq(val(state, 'q.x') !== undefined, true);
+        eq(C.bytesOf(state, p), 8);
+        // o que falta na lista começa com zero; campo sem valor é lixo
+        const z = run(['typedef struct { int a; int b; } T;', 'T t = {5};', 'T u;']).state;
+        eq(val(z, 't.b'), 0);
+        eq(val(z, 'u.a'), undefined);
+        fails(['struct P { int x; };', 'struct P p;'], 'int k = p.x;', 'ainda não recebeu');
+        fails(['struct P { int x; };', 'struct P p;'], 'p.z = 1;', "não tem o campo 'z'");
+        fails(['struct P { int x; };', 'struct P p = {1};'], 'int k = p;', 'tipos incompatíveis');
+        fails(['struct P { int x; };', 'struct P p = {1};'], 'if (p == p) { }', 'campo a campo');
+        fails(['struct P { int x; };', 'struct P p = {1};'], 'printf("%d", p);', 'campo a campo');
+        fails(['struct P { int x; };'], 'struct P p = {1, 2};', 'valores demais');
+      },
+      'struct: arrays, textos, structs dentro de structs'() {
+        const { state } = run([
+          '#include <string.h>',
+          'typedef struct { char nome[8]; int idade; } Pessoa;',
+          'Pessoa v[2] = {{"Ana", 20}, {"Bia", 30}};',
+          'strcpy(v[1].nome, "Caio");',
+          'v[0].idade = v[1].idade + 1;',
+          'struct Linha { Pessoa a; Pessoa b; };',
+          'struct Linha l = {{"X", 1}};',
+          'l.b = v[0];',
+        ]);
+        eq(String.fromCharCode(...state.vars.find((v) => v.name === 'v[1].nome').values.slice(0, 4)), 'Caio');
+        eq(val(state, 'v[0].idade'), 31);
+        eq(val(state, 'l.b.idade'), 31);
+        eq(val(state, 'l.a.idade'), 1);
+        fails(['struct P { int x; };', 'struct P v[2];'], 'v[2].x = 1;', 'fora dos limites');
+        fails(['struct P { int x; };', 'struct P v[2];'], 'v.x = 1;', 'escolha uma');
+        fails(['struct P { int x; };'], 'struct P v[2] = {1, 2};', 'use chaves');
+      },
+      'struct: ponteiros, ->, &campo e scanf'() {
+        const { state } = run([
+          'struct Ponto { int x; int y; };',
+          'struct Ponto p = {1, 2};',
+          'struct Ponto *q = &p;',
+          'q->x = 7;',
+          '(*q).y = 8;',
+          'int *px = &p.x;',
+          '*px = *px + 1;',
+          ['scanf("%d", &q->y);', '5\n'],
+          'struct Ponto v[3];',
+          'struct Ponto *r = v + 1;',
+          'r->x = 4;',
+          'r[1].y = 6;',
+        ]);
+        eq(val(state, 'p.x'), 8);
+        eq(val(state, 'p.y'), 5);
+        eq(val(state, 'v[1].x'), 4);
+        eq(val(state, 'v[2].y'), 6);
+        const q = state.vars.find((v) => v.name === 'q');
+        eq(C.formatValue(state, q.values[0], q.type).target, 'p');
+        fails(['struct P { int x; };', 'struct P p;', 'struct P *q = &p;'], 'q.x = 1;', 'use ->');
+        fails(['struct P { int x; };', 'struct P p;'], 'p->x = 1;', 'use . no lugar');
+        fails(['struct P { int x; };', 'struct P p;'], 'int *k = &p;', 'tipos incompatíveis');
+      },
+      'struct: parâmetro, retorno e sizeof'() {
+        const { state } = run([
+          'typedef struct { int x; int y; } Ponto;',
+          'Ponto a = {1, 2};',
+          'Ponto b = soma(a, a);',
+          'Ponto soma(Ponto p, Ponto q) {',
+          'Ponto r;',
+          'r.x = p.x + q.x;',
+          'r.y = p.y + q.y;',
+          'p.x = 100;',
+          'return r;',
+          '}',
+          'move(&a);',
+          'void move(Ponto *p) {',
+          'p->x = p->x + 10;',
+          '}',
+          'int t = sizeof(Ponto) + sizeof(a);',
+        ]);
+        eq(val(state, 'b.x'), 2);
+        eq(val(state, 'b.y'), 4);
+        eq(val(state, 'a.x'), 11); // por valor, soma não muda a; por ponteiro, move muda
+        eq(val(state, 't'), 16);
+        eq(state.calls[0].args.length, 2);
+        eq(C.formatValue(state, state.calls[0].args[0].v, state.calls[0].args[0].t).text, '{1, 2}');
+      },
       'recursão: fibonacci, hanoi e recursão mútua'() {
         let { state } = run(['int f = fib(6);', 'int fib(int n) {', 'if (n == 0 || n == 1) return n;', 'return fib(n - 1) + fib(n - 2);', '}']);
         eq(val(state, 'f'), 8);

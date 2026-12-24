@@ -145,6 +145,24 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   (`followBlocks`); entre um desenho e outro, o usuário rola livremente.
   As variáveis entre dois blocos formam um trecho (`.call-seg`), e só são arrastadas dentro dele: a que
   nasceu depois de uma chamada nunca sobe acima do bloco dela, e a que nasceu antes nunca desce abaixo.
+- Structs: uma linha que começa com `struct Nome {`, `typedef struct {` ou `typedef struct Nome {` (`STRUCT_OPEN`)
+  abre a definição (`state.structDef`), de qualquer ponto do programa, até enquanto uma função é escrita. As
+  linhas seguintes são os campos (`runStructLine`), até o `};` (ou `} Nome;` num typedef). Elas não executam nem
+  são passos: têm `struct` no resultado e no histórico (`h.struct`), e a tela as mostra antes das funções, com a
+  caixa de digitação junto enquanto a definição está aberta (`CMem.structOpen`). A definição pronta fica em
+  `state.types` (pela chave `struct Nome`, e pelo nome do typedef), com os campos alinhados como no C
+  (`offset`, `size`, `align`). O parser recebe `types` para reconhecer `Ponto p;` e `struct Ponto`.
+  - O tipo é `{ base: 'struct', struct: chave, sname }`, e `sizeOf`/`alignOf` precisam do estado (`this.size`).
+  - Uma variável struct é um registro em `vars` (`struct: true`, `values: []`, `count`), seguido dos campos, que
+    são variáveis comuns com `parent` (o id do registro), `label` (o nome do campo) e o nome do caminho (`p.x`,
+    `v[1].nome`), que nunca se confunde com o de uma variável. Um array de structs tem um registro por elemento.
+    Assim, endereços, ponteiros, `scanf`, `strcpy` e as setas funcionam nos campos sem nada especial.
+    `cellAt` pula os registros; `recordAt` acha uma struct pelo endereço e pelo tipo (para `->` e `*q`).
+  - Um valor struct (`valueOf`) é a lista das células dela, em ordem (`leavesOf`): é o que `=`, os parâmetros e o
+    `return` copiam (`writeStruct`). Contas, comparações, casts e `printf` com structs dão erro explicado.
+  - Na tela, as listas de variáveis pulam os campos (`!v.parent`), e `varBox` desenha a struct com os campos
+    dentro (`structBox`, `is-field`). Arrastar um campo arrasta a struct. A seta de um ponteiro para struct vai
+    até a moldura (`data-stype`).
 - Na linha do tempo, ◀ ▶ entram na função (nota "chamada pela main" no cabeçalho) e voltam para quem
   chamou (nota "retorna 5 para a main" no return).
 - `bool` é estrito: só aceita `true`, `false`, 0 ou 1. Converter outro valor exige cast explícito.
