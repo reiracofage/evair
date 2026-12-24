@@ -162,6 +162,12 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   e os dois ficam por cima dele.
 - Com o campo de digitação vazio, → aceita a sugestão do placeholder (o cabeçalho sugerido de uma
   função, `int evair = 42;`...); das que começam por `}`, como "} fecha o bloco", entra só o `}`.
+- Salvar (`#save`, Ctrl+S) baixa um arquivo `.evair`, um JSON (`formato: 'evair'`, `versao`) com o que o usuário
+  fez, e não a memória: as linhas (`codigo`, e em `entrada` o que o scanf dela leu, o `h.given`), o scanf esperando
+  (`esperando`), o texto da caixa (`digitando`), o passo (`passo`, null no fim), o modo, o `separado` e as posições
+  arrastadas. Abrir (`#open`, Ctrl+O) roda as linhas de novo (`replay`, que não altera nada até dar certo) e a
+  memória volta igual, porque o interpretador é determinístico, até o `rand()`. Se uma linha falhar, nada muda
+  e o erro diz qual foi. Ao mudar o formato do arquivo, aumente `FILE_VERSION` e continue abrindo os antigos.
 - A divisa entre o código e a memória (`#divider`) é arrastada com o mouse: ela muda `--code-w` na `.split`,
   com pelo menos 280px para cada painel, e a largura fica em `localStorage` (`evair-split`). Duplo clique volta
   à divisão padrão. Em tela estreita, com os painéis um sobre o outro, ela some.

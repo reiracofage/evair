@@ -28,6 +28,9 @@
     closing: $('#closing'),
     blocks: $('#blocks'),
     memory: $('#memory'),
+    save: $('#save'),
+    open: $('#open'),
+    openFile: $('#open-file'),
   };
 
   // Campo onde se digita a entrada do scanf, dentro do terminal.
@@ -1216,6 +1219,129 @@
   els.arrange.addEventListener('click', arrange);
   els.blocks.addEventListener('click', toggleBlocks);
   els.ioToggle.addEventListener('click', toggleSplit);
+
+  // ------------------------------------------------------------ salvar e abrir
+
+  // O arquivo guarda o que o usuário fez, não a memória: as linhas, com o que o scanf de cada uma leu,
+  // e o que está na tela (o passo da linha do tempo, o modo, as posições arrastadas...). Ao abrir, as
+  // linhas rodam de novo, e a memória volta igual: o interpretador é determinístico, até o rand().
+  const FILE_FORMAT = 'evair';
+  const FILE_VERSION = 1;
+
+  function saveFile() {
+    const data = {
+      formato: FILE_FORMAT,
+      versao: FILE_VERSION,
+      linhas: history.map((h) => ({ codigo: h.src, entrada: h.given || '' })),
+      esperando: waiting && { codigo: waiting.src, entrada: waiting.input }, // um scanf esperando entrada
+      digitando: waiting ? '' : els.input.value,
+      passo: step, // null: no fim da linha do tempo
+      modo: blocks ? 'blocos' : 'pilha',
+      separado: split,
+      posicoes: Object.fromEntries(positions),
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' });
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const name = `evair-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.evair`;
+    const a = el('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  /** Roda de novo as linhas do arquivo. Não altera nada: devolve os novos históricos, ou lança o erro. */
+  function replay(data) {
+    if (!data || data.formato !== FILE_FORMAT || !Array.isArray(data.linhas)) throw new Error('não é um arquivo do evair');
+    if (data.versao > FILE_VERSION) throw new Error('o arquivo é de uma versão mais nova do evair: atualize a página');
+    const hist = [];
+    const sts = [C.createState()];
+    for (const [k, l] of data.linhas.entries()) {
+      if (typeof l.codigo !== 'string') throw new Error(`a linha ${k + 1} do arquivo está estragada`);
+      const res = C.runLine(sts[sts.length - 1], l.codigo, l.entrada || '');
+      if (res.needInput) throw new Error(`faltou entrada para o scanf na linha "${l.codigo.trim()}"`);
+      if (!res.ok) throw new Error(`a linha "${l.codigo.trim()}" não funcionou: ${res.error}`);
+      record(hist, sts, l.codigo, res);
+    }
+    let wait = null;
+    if (data.esperando) {
+      const { codigo, entrada = '' } = data.esperando;
+      const res = C.runLine(sts[sts.length - 1], codigo, entrada);
+      if (!res.needInput) throw new Error(`a linha "${codigo.trim()}" deveria esperar entrada para o scanf`);
+      wait = { src: codigo, input: entrada, res };
+    }
+    return { hist, sts, wait };
+  }
+
+  function openFile(text) {
+    let r;
+    let data;
+    try {
+      data = JSON.parse(text);
+      r = replay(data);
+    } catch (e) {
+      showError({ error: `não foi possível abrir o arquivo: ${e instanceof SyntaxError ? 'não é um arquivo do evair' : e.message}` });
+      return;
+    }
+    if (waiting) clearWaiting();
+    history.splice(0, history.length, ...r.hist);
+    states.splice(0, states.length, ...r.sts);
+    positions.clear();
+    for (const [id, p] of Object.entries(data.posicoes || {})) {
+      if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) positions.set(id, { x: p.x, y: p.y });
+    }
+    recall = null;
+    redo = null;
+    clearError();
+    if (r.wait) {
+      waiting = r.wait;
+      els.input.readOnly = true;
+      els.form.classList.add('is-waiting');
+      els.input.value = r.wait.src;
+    } else {
+      els.input.value = typeof data.digitando === 'string' ? data.digitando : '';
+    }
+    split = !!data.separado;
+    if ((data.modo === 'blocos') !== blocks) toggleBlocks();
+    // o passo da linha do tempo; um que não existe mais vira o fim
+    const all = steps();
+    step = Number.isInteger(data.passo) && data.passo >= 0 && data.passo <= all.length ? data.passo : null;
+    if (step === all.length && waiting) step = null;
+    if (step !== null) last = step ? { ...all[step - 1], replay: true } : null;
+    else last = waiting ? { ...waiting.res.trace[waiting.res.trace.length - 1], replay: true } : null;
+    resetRedo();
+    render();
+    if (asking()) stdin.focus();
+    else if (!focusField(false)) els.input.focus();
+  }
+
+  function chooseFile() {
+    if ((history.length > 3 || waiting) && !confirm('Abrir outro programa? O que está na tela será substituído.')) return;
+    els.openFile.value = '';
+    els.openFile.click();
+  }
+
+  els.save.addEventListener('click', saveFile);
+  els.open.addEventListener('click', chooseFile);
+  els.openFile.addEventListener('change', () => {
+    const [file] = els.openFile.files;
+    if (file) file.text().then(openFile);
+  });
+  // Ctrl+S salva e Ctrl+O abre, de qualquer lugar da página, no lugar das ações do navegador
+  document.addEventListener('keydown', (e) => {
+    if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.repeat) return;
+    const key = e.key.toLowerCase();
+    if (key === 's') {
+      e.preventDefault();
+      saveFile();
+    } else if (key === 'o') {
+      e.preventDefault();
+      chooseFile();
+    }
+  }, true);
 
   // ------------------------------------------------------------ tema
 

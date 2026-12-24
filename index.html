@@ -15,6 +15,22 @@
 <body>
   <header class="top">
     <span class="logo">evair</span>
+    <div class="actions top-actions">
+      <button type="button" class="icon" id="save" title="Salvar: guarda o programa num arquivo, com a memória e o passo em exibição (Ctrl+S)" aria-label="Salvar" aria-keyshortcuts="Control+S">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 3h11.5L21 7.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/>
+          <path d="M7 3v5h8V3M13 4.5v2"/>
+          <rect x="6.5" y="12.5" width="11" height="8.5" rx="1"/>
+        </svg>
+      </button>
+      <button type="button" class="icon" id="open" title="Abrir: carrega um programa salvo (Ctrl+O)" aria-label="Abrir" aria-keyshortcuts="Control+O">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 19V6a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2V10"/>
+          <path d="M3 19l3.2-7.6A1.5 1.5 0 0 1 7.6 10.5H21a1 1 0 0 1 .9 1.4L19 19z"/>
+        </svg>
+      </button>
+      <input type="file" id="open-file" accept=".evair,.json,application/json" hidden>
+    </div>
     <button type="button" class="theme" id="theme">
       <svg class="sun" viewBox="0 0 24 24" aria-hidden="true">
         <circle cx="12" cy="12" r="4.5"/>

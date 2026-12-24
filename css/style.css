@@ -99,6 +99,18 @@ button {
 }
 
 
+.top-actions { display: flex; gap: 6px; align-self: center; margin: -4px 0 -4px auto; }
+.top-actions .icon { display: grid; place-items: center; padding: 4px 8px; }
+.top-actions .icon svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 /* mostra o tema para o qual o botão muda: o sol no escuro, a lua no claro */
 .theme {
   align-self: center;
@@ -106,7 +118,7 @@ button {
   place-items: center;
   width: 32px;
   height: 32px;
-  margin: -6px 0 -6px auto;
+  margin: -6px 0;
   padding: 0;
   background: none;
   border: 0;
