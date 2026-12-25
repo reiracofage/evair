@@ -1135,6 +1135,11 @@
       const b = dst.getBoundingClientRect();
       const av = src.closest('.var').getBoundingClientRect();
       const bv = dst.closest('.var').getBoundingClientRect();
+      const side = sideArrow(src, dst, a, base);
+      if (side) {
+        out += side;
+        return;
+      }
       const sx = a.left + a.width / 2 - base.left;
       // logo depois do fim de um array: a seta chega à direita da última célula
       const tx = (src.dataset.past ? b.right + 8 : b.left + b.width / 2) - base.left;
@@ -1157,6 +1162,51 @@
       out += `<circle cx="${sx}" cy="${sy}" r="3" fill="currentColor"/><path class="link" d="${d}" marker-end="url(#head)"/>`;
     });
     svg.innerHTML = out;
+  }
+
+  /**
+   * A seta pela esquerda do alvo, quando esse lado é mais perto da origem que o de cima
+   * e o de baixo, e nenhuma outra caixa está no caminho. Devolve o SVG da seta, ou null para a seta
+   * de sempre, por cima ou por baixo.
+   */
+  function sideArrow(src, dst, a, base) {
+    if (src.dataset.past) return null; // depois do fim do array: a seta já chega à direita dele
+    const dv = dst.closest('.var');
+    const srcVar = src.closest('.var');
+    if (dv.contains(srcVar) || srcVar.contains(dv)) return null;
+    // a caixa que se vê: a moldura da struct, ou a célula
+    const body = dst.classList.contains('is-struct') ? dst.querySelector(':scope > .struct-body') : null;
+    const t = (body || dst).getBoundingClientRect();
+    const dvr = dv.getBoundingClientRect();
+    const ax = a.left + a.width / 2;
+    const ay = a.top + a.height / 2;
+    const tx = t.left + t.width / 2;
+    const ty = t.top + t.height / 2;
+    // numa fileira de células, só a primeira tem o lado esquerdo livre
+    const row = body ? [] : [...dst.parentElement.querySelectorAll(':scope > .cell')].map((c) => c.getBoundingClientRect());
+    if (row.some((r) => r.right <= t.left + 1) || a.right + 12 >= t.left) return null;
+    const dist = (x, y) => Math.hypot(x - ax, y - ay);
+    if (dist(t.left, ty) >= Math.min(dist(tx, dvr.top), dist(tx, dvr.bottom))) return null;
+    const best = { sx: a.right + 4, tx: t.left - 4 }; // sai da direita da célula do ponteiro
+
+    // outra caixa no caminho? então a seta vai por cima ou por baixo
+    const x0 = Math.min(best.sx, best.tx);
+    const x1 = Math.max(best.sx, best.tx);
+    const y0 = Math.min(ay, ty) - 6;
+    const y1 = Math.max(ay, ty) + 6;
+    for (const box of els.inner.querySelectorAll('.var')) {
+      if (box.classList.contains('is-field') || box.contains(srcVar) || box.contains(dv)
+        || srcVar.contains(box) || dv.contains(box)) continue;
+      const r = box.getBoundingClientRect();
+      if (r.right > x0 && r.left < x1 && r.bottom > y0 && r.top < y1) return null;
+    }
+
+    const sx = best.sx - base.left;
+    const sy = ay - base.top;
+    const ex = best.tx - base.left;
+    const ey = ty - base.top;
+    const k = (ex - sx) * 0.4; // perto, quase reta
+    return `<circle cx="${sx}" cy="${sy}" r="3" fill="currentColor"/><path class="link" d="M${sx},${sy} C${sx + k},${sy} ${ex - k},${ey} ${ex},${ey}" marker-end="url(#head)"/>`;
   }
 
   // ------------------------------------------------------------ arrastar

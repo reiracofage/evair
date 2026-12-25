@@ -130,6 +130,9 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   `soma(0x1000 [1,2,3], 3) = 6` (`arr` em cada argumento de `calls`).
   A caixa de qualquer ponteiro que veio de um array e aponta para logo depois do fim dele mostra `→ v[3]`, e a
   seta chega à direita da última célula do array (`data-past`), em vez de ir para a variável que começa ali.
+  A seta de um ponteiro chega ao alvo por cima, por baixo ou pela esquerda (`sideArrow`), nunca pela direita. Pela
+  esquerda, só quando esse lado é o mais perto, está livre (numa fileira de células, só o da primeira) e nenhuma
+  outra caixa está no caminho; aí ela sai da direita da célula do ponteiro.
   No modo pilha, depois do título vem o status: "em execução" no de cima, e "esperando fat"
   nos de baixo, a main inclusive.
 - Na memória, com funções no programa, cada chamada em andamento tem um quadro, acima do da main, e as
