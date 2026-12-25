@@ -883,7 +883,74 @@
     for (const [key, cells] of boxes) {
       if (framed && !st.vars.some((v) => keyOf(v) === key && !params.has(v)) && !frames.find((f) => f.key === key).call?.args.length) cells.append(el('p', 'frame-empty', 'sem variáveis'));
     }
-    for (const v of st.vars) if (!params.has(v) && !v.parent) (boxes.get(keyOf(v)) || boxes.get('main')).append(varBox(st, v, v.id, true));
+    for (const v of st.vars) if (!params.has(v) && !v.parent && !v.heap) (boxes.get(keyOf(v)) || boxes.get('main')).append(varBox(st, v, v.id, true));
+    const heap = heapBand(st, (v) => v.id);
+    if (heap) els.cells.prepend(heap);
+  }
+
+  /**
+   * O heap: uma faixa acima dos quadros (e, no modo blocos, acima do bloco da main), que só aparece
+   * depois do primeiro malloc. Os blocos ficam lado a lado, da esquerda para a direita, na ordem dos
+   * endereços, como os nós de uma lista ligada. Um bloco liberado fica apagado; um que nenhum ponteiro
+   * alcança mais vazou, e fica em vermelho.
+   */
+  function heapBand(st, keyFor) {
+    const blocks = st.vars.filter((v) => v.heap && !v.parent).sort((a, b) => a.addr - b.addr);
+    if (!blocks.length) return null;
+    const reached = reachable(st, blocks);
+    const frame = el('section', 'frame heap');
+    frame.title = 'O heap: os blocos do malloc não pertencem a nenhuma função, e continuam aqui até o free';
+    const cells = el('div', 'frame-cells');
+    for (const v of blocks) {
+      const leak = !v.freed && !reached.has(v);
+      const box = varBox(st, v, keyFor(v), !v.freed, { pool: st.vars });
+      if (v.struct) box.classList.add('is-compact'); // como a struct de um parâmetro: só os campos e as caixas
+      // sem nome nem linha de baixo: o tipo, o endereço e o tamanho ficam na dica
+      const count = v.struct ? v.count : v.values.length;
+      const about = `${C.typeName(v.type)}${v.isArray ? `[${count}]` : ''} em ${C.hex(v.addr)}, ${C.bytesOf(st, v)} B, do ${v.by}`;
+      box.title = `${about}. Arraste para mudar a posição`;
+      if (v.freed) {
+        box.classList.add('is-freed');
+        box.title = `${about}, liberado com free: nenhum ponteiro pode mais usá-lo`;
+      } else if (leak) {
+        box.classList.add('is-leak');
+        box.title = `${about}. Nenhum ponteiro aponta mais para este bloco: ele vazou, e não dá mais para liberá-lo com free`;
+      }
+      cells.append(box);
+    }
+    frame.append(cells);
+    return frame;
+  }
+
+  /**
+   * Os blocos do heap que algum ponteiro ainda alcança: os apontados por uma variável e, a partir deles,
+   * os apontados pelos ponteiros de dentro dos blocos (o prox de uma lista ligada).
+   */
+  function reachable(st, blocks) {
+    const byId = new Map(st.vars.map((v) => [v.id, v]));
+    const rootOf = (v) => {
+      while (v.parent) v = byId.get(v.parent);
+      return v;
+    };
+    const blockAt = (a) => blocks.find((b) => !b.freed && a >= b.addr && a < b.addr + C.bytesOf(st, b));
+    const reached = new Set();
+    const todo = [];
+    const follow = (v) => {
+      if (v.struct || !v.type.ptr) return;
+      for (const a of v.values) {
+        const b = a && blockAt(a);
+        if (b && !reached.has(b)) {
+          reached.add(b);
+          todo.push(b);
+        }
+      }
+    };
+    for (const v of st.vars) if (!v.heap) follow(v);
+    while (todo.length) {
+      const b = todo.pop();
+      for (const v of st.vars) if (v.heap && !v.freed && rootOf(v) === b) follow(v);
+    }
+    return reached;
   }
 
   /**
@@ -903,7 +970,7 @@
       const head = el('div', 'call-head');
       // as variáveis e as chamadas, na ordem em que apareceram: os endereços só crescem
       const pool = c && c.done ? c.vars : st.vars; // os campos das structs ficam aqui
-      const all = (c && c.done ? c.vars : st.vars.filter((v) => (c ? v.call === c.id : v.call === undefined))).filter((v) => !v.parent);
+      const all = (c && c.done ? c.vars : st.vars.filter((v) => (c ? v.call === c.id : v.call === undefined))).filter((v) => !v.parent && !v.heap);
       const own = c ? paramsOf(all, c) : [];
       const keyFor = (v) => `${c ? c.id : 'main'}:${v.id}`;
       if (c) {
@@ -948,6 +1015,8 @@
       }
       return box;
     };
+    const heap = heapBand(st, (v) => `heap:${v.id}`);
+    if (heap) els.cells.append(heap);
     els.cells.append(block(null));
   }
 
@@ -1044,7 +1113,8 @@
     // a animação de nascer é só para linhas novas, não ao navegar na linha do tempo
     const born = opt.born || created.has(v.id);
     if (created.has(v.id) && !last.replay) box.classList.add('is-new');
-    box.append(el('div', 'var-name', opt.field ? v.label : v.name));
+    // um bloco do heap não tem nome: só as caixas (o endereço está nos ponteiros que chegam a ele)
+    if (!(v.heap && !v.parent)) box.append(el('div', 'var-name', opt.field ? v.label : v.name));
     if (v.struct) return structBox(st, v, key, live, { ...opt, born }, box);
     const es = C.sizeOf(v.type);
     const row = el('div', 'var-cells');
@@ -1058,6 +1128,7 @@
         cell.title = 'Ainda sem valor: contém lixo de memória';
       }
       if (f.sub) cell.append(el('span', 'sub', f.sub));
+      if (v.type.ptr && val === 0 && live) cell.classList.add('is-null'); // dela sai a seta curta para //
       if (v.type.ptr && val) {
         cell.classList.add('is-ptr'); // a cor e o tamanho de ponteiro valem também num bloco que terminou
         if (live) cell.classList.add('is-pointer'); // só destas saem setas
@@ -1086,14 +1157,15 @@
     box.append(row);
 
     const dims = v.isArray ? `[${v.values.length}]` : '';
-    const meta = el('div', 'var-meta');
-    meta.append(
-      el('span', 'type', C.typeName(v.type) + dims),
-      el('span', 'addr', C.hex(v.addr)),
-      el('span', 'size', `${es * v.values.length} B`),
-    );
-    box.append(meta);
+    if (!(v.heap && !v.parent)) box.append(varMeta(v, C.typeName(v.type) + dims, es * v.values.length));
     return box;
+  }
+
+  /** A linha de baixo da caixa: tipo, endereço e tamanho. Um bloco do heap não a tem (veja heapBand). */
+  function varMeta(v, type, bytes) {
+    const meta = el('div', 'var-meta');
+    meta.append(el('span', 'type', type), el('span', 'addr', C.hex(v.addr)), el('span', 'size', `${bytes} B`));
+    return meta;
   }
 
   /** A caixa de uma struct, ou de um array delas: os campos (ou os elementos) dentro de uma moldura. */
@@ -1107,15 +1179,7 @@
       body.append(varBox(st, k, `${key}/${k.label}`, live, { pool, field: true, born: opt.born }));
     }
     box.append(body);
-    if (!opt.field) {
-      const meta = el('div', 'var-meta');
-      meta.append(
-        el('span', 'type', C.typeName(v.type) + (v.isArray ? `[${v.count}]` : '')),
-        el('span', 'addr', C.hex(v.addr)),
-        el('span', 'size', `${C.bytesOf(st, v)} B`),
-      );
-      box.append(meta);
-    }
+    if (!opt.field && !v.heap) box.append(varMeta(v, C.typeName(v.type) + (v.isArray ? `[${v.count}]` : ''), C.bytesOf(st, v)));
     return box;
   }
 
@@ -1135,9 +1199,11 @@
       const b = dst.getBoundingClientRect();
       const av = src.closest('.var').getBoundingClientRect();
       const bv = dst.closest('.var').getBoundingClientRect();
+      // um ponteiro para um bloco liberado ficou pendurado: a seta fica tracejada
+      const link = dst.closest('.is-freed') ? 'link dangling' : 'link';
       const side = sideArrow(src, dst, a, base);
       if (side) {
-        out += side;
+        out += side.replace('class="link"', `class="${link}"`);
         return;
       }
       const sx = a.left + a.width / 2 - base.left;
@@ -1159,7 +1225,31 @@
         ty = bv.bottom - base.top + 4;
         d = `M${sx},${sy} C${sx},${sy - 50} ${tx},${ty + 50} ${tx},${ty}`;
       }
-      out += `<circle cx="${sx}" cy="${sy}" r="3" fill="currentColor"/><path class="link" d="${d}" marker-end="url(#head)"/>`;
+      out += `<circle cx="${sx}" cy="${sy}" r="3" fill="currentColor"/><path class="${link}" d="${d}" marker-end="url(#head)"/>`;
+    });
+    // um ponteiro NULL: uma seta curta, para a direita, até //. Numa fileira de células, com outra à direita,
+    // a seta sobe; na caixa de um parâmetro, no título, não há espaço para ela
+    inner.querySelectorAll('.cell.is-null').forEach((src) => {
+      if (src.closest('.is-param')) return;
+      const a = src.getBoundingClientRect();
+      const up = src.nextElementSibling && src.nextElementSibling.classList.contains('cell');
+      const L = 26;
+      let sx, sy, ex, ey, tx, ty, anchor;
+      if (up) {
+        sx = ex = tx = a.left + a.width / 2 - base.left;
+        sy = a.top - base.top - 4;
+        ey = sy - L;
+        ty = ey - 6;
+        anchor = 'middle';
+      } else {
+        sx = a.right - base.left + 4;
+        sy = ey = ty = a.top + a.height / 2 - base.top;
+        ex = sx + L;
+        tx = ex + 3;
+        anchor = 'start';
+      }
+      out += `<circle cx="${sx}" cy="${sy}" r="3" fill="currentColor"/><path class="link" d="M${sx},${sy} L${ex},${ey}" marker-end="url(#head)"/>`
+        + `<text class="null-end" x="${tx}" y="${ty}" text-anchor="${anchor}" dominant-baseline="${up ? 'auto' : 'middle'}">//</text>`;
     });
     svg.innerHTML = out;
   }
@@ -1220,6 +1310,7 @@
    */
   function applyPositions() {
     for (const frame of els.cells.querySelectorAll('.frame-cells')) {
+      if (frame.parentElement.classList.contains('heap')) placeRight(frame);
       let bottom = 0;
       let flowing = false; // alguma caixa segue o arranjo automático, abaixo das arrastadas?
       for (const box of frame.querySelectorAll(':scope > .var')) {
@@ -1234,6 +1325,27 @@
         bottom = Math.max(bottom, pos.y + box.offsetHeight);
       }
       frame.style.paddingTop = bottom ? bottom + (flowing ? FLOW_GAP : 0) + 'px' : '';
+    }
+  }
+
+  /**
+   * No heap, um bloco novo nasce à direita dos que já foram arrastados (e não abaixo deles, como nos
+   * quadros), na altura do mais à direita, se couber ali. Ele fica fixo nesse lugar, como se tivesse sido
+   * arrastado para lá.
+   */
+  function placeRight(frame) {
+    const boxes = [...frame.querySelectorAll(':scope > .var')];
+    for (const box of boxes) {
+      if (positions.has(box.dataset.name)) continue;
+      let last = null; // a caixa fixa que chega mais à direita
+      for (const b of boxes) {
+        const p = positions.get(b.dataset.name);
+        if (p && (!last || p.x + b.offsetWidth > last.right)) last = { right: p.x + b.offsetWidth, y: p.y };
+      }
+      if (!last) return; // nenhuma fixa: o arranjo automático já põe os blocos lado a lado
+      const x = last.right + 36; // o mesmo espaço do arranjo automático
+      if (x + box.offsetWidth > frame.clientWidth) continue; // não cabe: vai para baixo, como antes
+      positions.set(box.dataset.name, { x, y: last.y });
     }
   }
 

@@ -60,6 +60,11 @@ Abra https://reiracofage.github.io/evair/ ou, com uma cópia do projeto, o `inde
   - copiar uma struct inteira com `=`, passá-la para uma função (uma cópia) ou devolvê-la, e passar um ponteiro para ela (`void move(Ponto *p)`), para a função mudar a original
   - na memória, a struct é uma moldura com os campos dentro, cada um com o seu endereço. Os campos ficam alinhados como no C: em `struct { char c; int x; }`, o `x` começa 4 bytes depois do `c`, e `sizeof` dá 8. Um ponteiro para uma struct tem a seta até a moldura dela
   - erros explicados: campo que não existe, `.` num ponteiro (use `->`), comparar structs com `==`, imprimir uma struct inteira no `printf`...
+- memória dinâmica, com `malloc`, `calloc` e `free` (depois de `#include <stdlib.h>`). O bloco ganha o tipo do ponteiro que recebe o endereço: `int *v = malloc(5 * sizeof(int));` é um array de 5 `int`, e `No *n = malloc(sizeof(No));` é uma struct
+  - na memória, os blocos ficam numa faixa "heap", acima dos quadros, que aparece no primeiro `malloc`. Eles ficam lado a lado, da esquerda para a direita, como os nós de uma lista ligada, sem nome: só as caixas, e as setas dos ponteiros que chegam a eles. Os endereços começam em `0x8000`, longe da pilha
+  - um bloco não pertence a nenhuma função: o que uma função cria com `malloc` continua lá depois que ela termina, até o `free`
+  - depois do `free`, o bloco fica apagado, e um ponteiro que ainda aponta para ele tem a seta vermelha tracejada: usá-lo dá erro explicado (ponteiro pendurado). Um bloco que nenhum ponteiro alcança mais fica em vermelho: ele vazou
+  - erros explicados: `free` duas vezes no mesmo bloco, `free` de uma variável comum ou do meio de um bloco, tamanho que não dá um número inteiro de elementos, endereço do `malloc` que se perde...
 - estouro de inteiros (`char c = 200;` vira -56)
 - saída com `printf`, `puts` e `putchar`, no painel "Entrada/Saída" abaixo da memória, que só aparece depois que algo é impresso ou lido. A saída aparece na cor do texto, e um cursor mostra onde entra o próximo texto
   - `printf` aceita `%d %i %u %o %x %X %c %s %f %e %g %p %%`, com largura, precisão, flags (`-+ 0#`), `*` e os modificadores `hh h l ll z`

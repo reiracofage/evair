@@ -868,8 +868,79 @@
         const r2 = C.runLine(state, 'int b = rand();');
         eq(val(r1.state, 'b'), val(r2.state, 'b'));
       },
-      'malloc ainda não é suportado'() {
-        fails(['#include <stdlib.h>'], 'int *p = malloc(4);', 'ainda não é suportada');
+      'malloc: precisa da stdlib.h, e o bloco ganha o tipo do ponteiro'() {
+        fails([], 'int *p = malloc(4);', 'stdlib.h');
+        fails(['#include <stdlib.h>'], 'int *p = realloc(p, 4);', 'ainda não é suportada');
+        const { state } = run(['#include <stdlib.h>', 'int *v = malloc(3 * sizeof(int));', 'v[0] = 7;', 'v[2] = v[0] + 1;', 'int *u = (int*) malloc(sizeof(int));', '*u = 5;']);
+        const blocks = state.vars.filter((x) => x.heap);
+        eq(blocks.length, 2);
+        eq(blocks[0].name, '0x8000');
+        eq(blocks[0].isArray, true);
+        eq(blocks[0].values.join(), '7,,8');
+        eq(val(state, 'v'), 0x8000);
+        eq(blocks[1].addr, 0x800c);
+        eq(blocks[1].isArray, false);
+        eq(blocks[1].values[0], 5);
+        eq(C.formatValue(state, 0x8004, { base: 'int', unsigned: false, ptr: 1 }).target, 'heap[1]');
+        fails(['#include <stdlib.h>', 'int *v = malloc(8);'], 'int k = v[1];', 'lixo');
+        fails(['#include <stdlib.h>', 'int *v = malloc(8);'], 'v[2] = 1;', 'fora dos limites');
+        fails(['#include <stdlib.h>'], 'int *v = malloc(6);', 'número inteiro de int');
+        fails(['#include <stdlib.h>'], 'int k = malloc(4);', 'vai para um ponteiro');
+        fails(['#include <stdlib.h>'], 'malloc(4);', 'se perde');
+        fails(['#include <stdlib.h>'], 'int *v = malloc(0);', 'nenhuma');
+        fails(['#include <stdlib.h>'], 'int *v = malloc(100 * sizeof(int));', 'até 20');
+        const z = run(['#include <stdlib.h>', 'double *d = calloc(2, sizeof(double));']).state;
+        eq(z.vars.find((x) => x.heap).values.join(), '0,0');
+      },
+      'função nova: o cabeçalho sugerido devolve o tipo de quem recebe o valor'() {
+        const pre = ['#include <stdlib.h>', 'typedef struct No { int valor; struct No *prox; } No;', 'int v[4] = {1, 2, 3, 4};'];
+        let p = run([...pre, 'No *lista = v2l(v, 4);']).state;
+        eq(p.pending.call.hint, 'No *v2l(int *v, int a) {');
+        fails([...pre, 'No *lista = v2l(v, 4);'], 'int v2l(int *v, int n) {', 'precisa devolver No*');
+        p = run([...pre, 'No *a = NULL;', 'a = cria(2);']).state;
+        eq(p.pending.call.hint, 'No *cria(int a) {');
+        p = run([...pre, 'No *a = cria(1);', 'No *cria(int x) {', 'return outra(x);']).state;
+        eq(p.pending.call.hint, 'No *outra(int x) {');
+        p = run([...pre, 'double d = metade(3);']).state;
+        eq(p.pending.call.hint, 'double metade(int a) {');
+        eq(run([...pre, 'int k = soma(1, 2) + 1;']).state.pending.call.hint, 'int soma(int a, int b) {');
+        run([...pre, 'double d = metade(3);', 'int metade(int a) {', 'return a / 2;', '}']); // números convertem: vale
+      },
+      'malloc: lista ligada, o heap sobrevive à função, e free'() {
+        const { state } = run([
+          '#include <stdlib.h>',
+          'typedef struct No { int valor; struct No *prox; } No;',
+          'No *a = novo(1);',
+          'No *novo(int v) {',
+          'No *n = malloc(sizeof(No));',
+          'n->valor = v;',
+          'n->prox = NULL;',
+          'return n;',
+          '}',
+          'a->prox = novo(2);',
+          'int s = a->valor + a->prox->valor;',
+        ]);
+        eq(val(state, 's'), 3);
+        const blocks = state.vars.filter((x) => x.heap && !x.parent);
+        eq(blocks.length, 2);
+        eq(blocks.every((b) => b.struct && b.fn === undefined && b.call === undefined), true);
+        eq(state.calls.every((c) => c.vars.every((v) => !v.heap)), true);
+        eq(C.formatValue(state, val(state, 'a'), blocks[0].type && { ...blocks[0].type, ptr: 1 }).target, 'heap');
+        // o typedef dá o nome do tipo, mesmo onde está escrito struct No
+        eq(blocks.map((b) => C.typeName(b.type)).join(), 'No,No');
+        eq(C.typeName(state.vars.find((v) => v.name === '0x8000.prox').type), 'No*');
+        eq(C.typeName(run(['typedef struct P { int x; } P2;', 'struct P p;']).state.vars[0].type), 'P2');
+        const f = run(['#include <stdlib.h>', 'int *p = malloc(sizeof(int));', '*p = 3;', 'if (*p > 0) {', 'int *q = malloc(sizeof(int));', '}', 'free(p);']).state;
+        eq(f.vars.filter((x) => x.heap).length, 2); // o do bloco do if continua lá
+        eq(f.vars.find((x) => x.heap).freed, true);
+        eq(C.formatValue(f, val(f, 'p'), { base: 'int', unsigned: false, ptr: 1 }).target, 'liberado');
+        const pre = ['#include <stdlib.h>', 'int *p = malloc(2 * sizeof(int));', 'int x = 1;'];
+        fails([...pre, 'free(p);'], 'int k = *p;', 'liberado com free');
+        fails([...pre, 'free(p);'], 'free(p);', 'double free');
+        fails(pre, 'free(p + 1);', 'começo do bloco');
+        fails(pre, 'free(&x);', 'malloc ou calloc');
+        fails(pre, 'free(x);', 'recebe um ponteiro');
+        run([...pre, 'p = NULL;', 'free(p);']);
       },
       'função: a chamada espera, e a função roda enquanto é escrita'() {
         const pre = ['int a = 2;', 'int c = soma(a, 3);'];

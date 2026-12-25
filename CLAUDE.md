@@ -106,7 +106,9 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
 - Uma função só nasce de uma chamada: uma linha que chama uma função que não é de nenhuma biblioteca faz a
   caixa de digitação subir para logo acima de quem chamou (a main, ou a função sendo escrita), com o
   cabeçalho sugerido no placeholder. O cabeçalho precisa bater com a chamada (nome, número de argumentos,
-  não ser void se o valor é usado, devolver bool se é condição). Digitar um cabeçalho solto dá erro.
+  não ser void se o valor é usado, devolver bool se é condição). O tipo devolvido sugerido é o de quem recebe o
+  valor (`No *l = f(v);`, `a = f();`, `return f();`, um cast; `wantType`), ou int; se for um ponteiro ou uma struct,
+  o cabeçalho precisa devolver exatamente esse tipo. Digitar um cabeçalho solto dá erro.
 - A função roda enquanto é escrita, com os valores da chamada; um `return` no meio dela termina a chamada,
   e as linhas seguintes ficam "não executada". Ao fechar a função com `}`, a linha pendente termina.
   Uma linha só pode chamar uma função nova. Desfazer tira uma linha por vez.
@@ -132,7 +134,9 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   seta chega à direita da última célula do array (`data-past`), em vez de ir para a variável que começa ali.
   A seta de um ponteiro chega ao alvo por cima, por baixo ou pela esquerda (`sideArrow`), nunca pela direita. Pela
   esquerda, só quando esse lado é o mais perto, está livre (numa fileira de células, só o da primeira) e nenhuma
-  outra caixa está no caminho; aí ela sai da direita da célula do ponteiro.
+  outra caixa está no caminho; aí ela sai da direita da célula do ponteiro. De um ponteiro NULL (`is-null`) sai uma
+  seta curta para a direita, até `//` (para cima, se houver outra célula à direita dele); na caixa de um parâmetro,
+  não.
   No modo pilha, depois do título vem o status: "em execução" no de cima, e "esperando fat"
   nos de baixo, a main inclusive.
 - Na memória, com funções no programa, cada chamada em andamento tem um quadro, acima do da main, e as
@@ -155,7 +159,8 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   caixa de digitação junto enquanto a definição está aberta (`CMem.structOpen`). A definição pronta fica em
   `state.types` (pela chave `struct Nome`, e pelo nome do typedef), com os campos alinhados como no C
   (`offset`, `size`, `align`). O parser recebe `types` para reconhecer `Ponto p;` e `struct Ponto`.
-  - O tipo é `{ base: 'struct', struct: chave, sname }`, e `sizeOf`/`alignOf` precisam do estado (`this.size`).
+  - O tipo é `{ base: 'struct', struct: chave, sname }`, e `sname`, o nome mostrado, é sempre o do typedef, se houver
+    um, mesmo onde está escrito `struct No` (inclusive nos campos da própria struct, acertados no `closeStruct`). E `sizeOf`/`alignOf` precisam do estado (`this.size`).
   - Uma variável struct é um registro em `vars` (`struct: true`, `values: []`, `count`), seguido dos campos, que
     são variáveis comuns com `parent` (o id do registro), `label` (o nome do campo) e o nome do caminho (`p.x`,
     `v[1].nome`), que nunca se confunde com o de uma variável. Um array de structs tem um registro por elemento.
@@ -166,6 +171,24 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   - Na tela, as listas de variáveis pulam os campos (`!v.parent`), e `varBox` desenha a struct com os campos
     dentro (`structBox`, `is-field`). Arrastar um campo arrasta a struct. A seta de um ponteiro para struct vai
     até a moldura (`data-stype`).
+- Heap: `malloc(bytes)` e `calloc(n, tam)` (só com a stdlib.h; `realloc` ainda não existe) devolvem `{ t: void*, alloc }`,
+  um pedido ainda sem bloco. O bloco nasce quando o endereço é guardado num ponteiro (`coerce`, ou um cast), em
+  `Exec.allocate`: o tipo do ponteiro diz o que há nele (`n` elementos, um array se `n > 1`; uma struct). Em
+  qualquer outro lugar (conta, printf, linha solta), o pedido dá erro explicado. O bloco é declarado como uma
+  variável comum, com `heap: true` (nos campos também), sem `fn` nem `call`, com o endereço por nome (`0x8000`), a
+  partir de `state.heapAddr` (`HEAP_START`, longe da pilha). `dropFrom` o mantém em vars quando um bloco ou uma
+  função termina. O `free` marca o bloco e os campos com `freed: true` e põe o bloco em `dead` (`freed: true`): ele
+  continua em vars para a tela, mas `cellAt`, `recordAt` e `arrayFrom` o pulam, e o acesso dá o erro do ponteiro
+  pendurado. Na tela, a caixa de um ponteiro para o heap diz `→ heap` (ou `→ heap[2]`, `→ liberado`).
+  - Na memória, `heapBand` desenha a faixa do heap acima dos quadros (no modo blocos, acima do bloco da main), só
+    quando há algum bloco, com os blocos lado a lado, por endereço, sem título. Um bloco não tem nome (o endereço)
+    nem linha de baixo: o tipo, o endereço e o tamanho ficam na dica (`title`). Uma struct no heap tem o estilo da
+    struct de um parâmetro (`is-compact`): só os nomes dos campos e as caixas, menores. Depois de um arraste no
+    heap, um bloco novo não vai para baixo dos arrastados, como nos quadros: nasce à direita do mais à direita, na
+    altura dele, se couber (`placeRight`), e fica fixo ali. As listas de variáveis dos quadros pulam
+    `v.heap`. Um bloco liberado fica apagado (`is-freed`), e as setas até ele, tracejadas (`dangling`). Um bloco
+    que nenhum ponteiro alcança (`reachable`: das variáveis aos blocos, e dos ponteiros dos blocos a outros) vazou
+    (`is-leak`, em vermelho).
 - Na linha do tempo, ◀ ▶ entram na função (nota "chamada pela main" no cabeçalho) e voltam para quem
   chamou (nota "retorna 5 para a main" no return).
 - `bool` é estrito: só aceita `true`, `false`, 0 ou 1. Converter outro valor exige cast explícito.

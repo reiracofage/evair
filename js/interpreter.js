@@ -26,8 +26,10 @@
  *   ctl:  a pilha de blocos e ifs ainda abertos (veja "controle de fluxo")
  *   lines: quantas linhas já foram executadas
  *   code: os passos já digitados de um while ainda aberto, { st, line, indent }, para repeti-los
- *   dead: as variáveis de blocos e funções que já terminaram, { name, addr, end, fn? }, para
- *         explicar ponteiros que sobraram. Os endereços delas não são reaproveitados.
+ *   dead: as variáveis de blocos e funções que já terminaram, { name, addr, end, fn? }, e os blocos
+ *         liberados com free ({ freed: true }), para explicar ponteiros que sobraram. Os endereços
+ *         deles não são reaproveitados.
+ *   heapAddr: o próximo endereço livre do heap (veja "heap")
  *   funcs, pending, defs, order, stack: as funções do usuário (veja "funções")
  * runLine() nunca altera o estado recebido: devolve um novo estado, ou um erro.
  */
@@ -80,7 +82,7 @@
   };
   const STRING_FUNCS = ['strlen', 'strcpy', 'strncpy', 'strcat', 'strncat', 'strcmp', 'strncmp', 'strchr',
     'strrchr', 'strstr', 'memset', 'memcpy'];
-  const STDLIB_FUNCS = ['abs', 'labs', 'atoi', 'atol', 'atof', 'rand', 'srand'];
+  const STDLIB_FUNCS = ['abs', 'labs', 'atoi', 'atol', 'atof', 'rand', 'srand', 'malloc', 'calloc', 'free'];
 
   /** Função -> biblioteca onde ela está. */
   const FUNC_LIB = {};
@@ -88,7 +90,7 @@
   for (const f of [...Object.keys(MATH1), ...Object.keys(MATH2)]) FUNC_LIB[f] = 'math.h';
   for (const f of STRING_FUNCS) FUNC_LIB[f] = 'string.h';
   for (const f of STDLIB_FUNCS) FUNC_LIB[f] = 'stdlib.h';
-  const NOT_YET = new Set(['malloc', 'calloc', 'realloc', 'free', 'exit', 'qsort', 'gets', 'fgets', 'getchar']);
+  const NOT_YET = new Set(['realloc', 'exit', 'qsort', 'gets', 'fgets', 'getchar']);
 
   /** Lançado quando o scanf precisa de mais entrada do que a já digitada. */
   class NeedInput {}
@@ -105,6 +107,8 @@
   const SIZE_T = { base: 'long', unsigned: true, ptr: 0 };
   const FLOAT_T = { base: 'float', unsigned: false, ptr: 0 };
   const DOUBLE_T = { base: 'double', unsigned: false, ptr: 0 };
+  /** O que o malloc devolve: um endereço sem tipo, que só ganha um ao ser guardado num ponteiro. */
+  const VOIDP_T = { base: 'void', unsigned: false, ptr: 1 };
 
   /** Constantes das bibliotecas: nome -> { lib, v, t }. */
   const CONSTS = {};
@@ -124,7 +128,7 @@
 
   /*
    * Uma struct é o tipo { base: 'struct', struct: chave, sname, ptr }. A chave ('struct Ponto', ou o nome do
-   * typedef numa struct sem nome) leva à definição em state.types; sname é o nome escrito, para as mensagens.
+   * typedef numa struct sem nome) leva à definição em state.types; sname é o nome mostrado: o do typedef, se a struct tiver um.
    */
   const isStruct = (t) => t.base === 'struct' && t.ptr === 0;
   const isPtr = (t) => t.ptr > 0;
@@ -521,7 +525,9 @@
       if (!Object.hasOwn(this.types, key) && !self) {
         throw new CError(`a struct ${tag.v} não foi definida: defina-a antes, numa linha como struct ${tag.v} {`, tag.pos);
       }
-      return { base: 'struct', struct: key, sname: key, unsigned: false, ptr: 0, ...(self && !Object.hasOwn(this.types, key) && { self: true }) };
+      // com um typedef, o tipo aparece sempre pelo nome dele: struct No é mostrado como No
+      const sname = (Object.hasOwn(this.types, key) && this.types[key].alias) || key;
+      return { base: 'struct', struct: key, sname, unsigned: false, ptr: 0, ...(self && !Object.hasOwn(this.types, key) && { self: true }) };
     }
 
     parseDeclaration() {
@@ -747,6 +753,14 @@
   // ---------------------------------------------------------------- memória
 
   const STACK_START = 0x1000;
+  /*
+   * O heap: os blocos do malloc e do calloc começam em HEAP_START, longe da pilha. Um bloco é uma variável
+   * como as outras em vars, com heap: true (também nos campos de uma struct), e o nome é o endereço dele
+   * (0x8000), que nunca se confunde com o de uma variável. Ele não pertence a nenhuma função nem bloco: não
+   * some quando eles terminam (veja dropFrom). O free marca o bloco com freed: true, e ele fica em vars,
+   * apagado na tela, mas nenhum acesso o alcança mais (cellAt e recordAt o pulam).
+   */
+  const HEAP_START = 0x8000;
   /** Quantas voltas um while pode dar, cada vez que o programa chega nele. */
   const MAX_LAPS = 20;
   /** O maior array: igual ao limite de voltas, para que um laço sempre consiga percorrê-lo todo. */
@@ -754,7 +768,7 @@
 
   function createState() {
     return {
-      vars: [], nextAddr: STACK_START, out: '', in: '', term: [], libs: [], rng: null, ctl: [], dead: [], lines: 0, code: [],
+      vars: [], nextAddr: STACK_START, heapAddr: HEAP_START, out: '', in: '', term: [], libs: [], rng: null, ctl: [], dead: [], lines: 0, code: [],
       funcs: {}, pending: null, defs: [], order: [], stack: [], calls: [], exit: null, clock: 0,
       // as structs definidas (chave -> definição) e a que está sendo definida, que não mudam: cada linha faz cópias
       types: {}, structDef: null,
@@ -771,6 +785,7 @@
     return {
       vars: s.vars.map((v) => ({ ...v, type: { ...v.type }, values: [...v.values] })),
       nextAddr: s.nextAddr,
+      heapAddr: s.heapAddr,
       out: s.out,
       in: s.in,
       term: [...s.term],
@@ -841,7 +856,7 @@
   }
 
   /** A struct (não um array delas) do tipo key que começa no endereço addr. */
-  const recordAt = (state, addr, key) => state.vars.findLast((v) => v.struct && !v.isArray && v.addr === addr && v.type.struct === key);
+  const recordAt = (state, addr, key) => state.vars.findLast((v) => v.struct && !v.isArray && !v.freed && v.addr === addr && v.type.struct === key);
 
   /** Os tipos das células de uma struct, na ordem da memória: para mostrar um valor struct. */
   function leafTypes(state, t) {
@@ -856,7 +871,7 @@
 
   function cellAt(state, addr) {
     for (const v of state.vars) {
-      if (v.struct) continue; // os campos é que têm as células
+      if (v.struct || v.freed) continue; // os campos é que têm as células; um bloco liberado não existe mais
       const es = sizeOf(v.type);
       const off = addr - v.addr;
       if (off >= 0 && off < es * v.values.length && off % es === 0) return { v, idx: off / es };
@@ -873,7 +888,7 @@
   function arrayFrom(state, addr, type, arr) {
     if (!type || type.ptr < 1 || !addr) return null;
     for (const v of state.vars) {
-      if (v.struct || !v.isArray || v.type.base !== type.base || v.type.ptr !== type.ptr - 1) continue;
+      if (v.struct || v.freed || !v.isArray || v.type.base !== type.base || v.type.ptr !== type.ptr - 1) continue;
       const es = sizeOf(v.type);
       const off = addr - v.addr;
       if (off < 0 || off > es * v.values.length || off % es) continue;
@@ -1017,6 +1032,11 @@
         n.forEach(walk);
         return;
       }
+      // quem recebe o valor da chamada diz o tipo que a função nova deve devolver
+      if (n.k === 'decl') for (const d of n.decls) if (d.init && d.init.k === 'call' && !d.isArray) d.init.want = d.type;
+      if (n.k === 'assign' && n.op === '=' && n.rhs.k === 'call') n.rhs.wantOf = n.lhs; // resolvido depois (wantType)
+      if (n.k === 'return' && n.e && n.e.k === 'call') n.e.want = ctx.fn ? funcs[ctx.fn] && funcs[ctx.fn].ret : INT_T;
+      if (n.k === 'cast' && n.e.k === 'call') n.e.want = n.type;
       if (n.k === 'call' && n.user) {
         const { name } = n;
         if (ctx.vars.has(name)) throw new CError(`'${name}' é uma variável, não uma função`, n.pos);
@@ -1025,7 +1045,7 @@
           checkArgs(funcs[name], n);
         } else {
           let u = unknown.find((c) => c.node.name === name);
-          if (!u) unknown.push((u = { node: n, used: false }));
+          if (!u) unknown.push((u = { node: n, used: false, want: n.want || null, wantOf: n.wantOf || null }));
           u.used = u.used || !n.unused;
         }
       }
@@ -1039,6 +1059,22 @@
     return unknown[0] || null;
   }
 
+  /** O tipo que a função nova deve devolver, se quem recebe o valor é uma variável: a = f(...). */
+  function wantType(found, ex) {
+    if (!found || found.want || !found.wantOf) return;
+    try {
+      found.want = ex.typeOf(found.wantOf);
+    } catch (e) {
+      if (!(e instanceof CError)) throw e; // sem tipo conhecido, a sugestão fica int
+    }
+  }
+
+  /** Uma declaração escrita como no C: int x, No *p. */
+  function declText(t, name) {
+    const base = t.base === 'struct' ? t.sname : (t.unsigned ? 'unsigned ' : '') + t.base;
+    return `${base} ${'*'.repeat(t.ptr)}${name}`;
+  }
+
   /** O que se sabe da chamada a uma função nova, para conferir e sugerir o cabeçalho. */
   function callInfo(found, ex, bool) {
     const n = found.node;
@@ -1048,13 +1084,12 @@
       let name = a.k === 'var' ? a.name : a.k === 'unary' && a.op === '&' && a.e.k === 'var' ? `p${a.e.name}` : null;
       for (let k = 0; !name || taken.has(name); k++) name = 'abcdefgh'[k % 8] + (k >= 8 ? Math.floor(k / 8) : '');
       taken.add(name);
-      const t = types ? types[i] : INT_T;
-      const base = t.base === 'struct' ? t.sname : (t.unsigned ? 'unsigned ' : '') + t.base;
       // um array chega como ponteiro: a sugestão é int *v, e não int v[] (que também é aceito)
-      return `${base} ${'*'.repeat(t.ptr)}${name}`;
+      return declText(types ? types[i] : INT_T, name);
     });
-    const ret = bool ? 'bool' : found.used ? 'int' : 'void';
-    return { name: n.name, argc: n.args.length, used: found.used, bool, hint: `${ret} ${n.name}(${params.join(', ')}) {` };
+    const want = !bool && found.used && found.want ? found.want : null;
+    const head = bool ? `bool ${n.name}` : want ? declText(want, n.name) : `${found.used ? 'int' : 'void'} ${n.name}`;
+    return { name: n.name, argc: n.args.length, used: found.used, bool, want, hint: `${head}(${params.join(', ')}) {` };
   }
 
   function checkHeader(h, call) {
@@ -1066,6 +1101,11 @@
       throw new CError(`${call.name} é chamada com ${countArgs(call.argc)}, mas o cabeçalho tem ${has}`, h.pos);
     }
     if (!h.ret && call.used) throw new CError(`a chamada usa o valor devolvido por ${call.name}: ela não pode ser void`, 0);
+    // um ponteiro ou uma struct só cabe no mesmo tipo: int no lugar de No* não serve
+    const w = call.want;
+    if (w && h.ret && !sameType(w, h.ret) && (isPtr(w) || isStruct(w) || isPtr(h.ret) || isStruct(h.ret))) {
+      throw new CError(`o valor devolvido por ${call.name} vai para ${typeName(w)}: ela precisa devolver ${typeName(w)}, como ${call.hint}`, 0);
+    }
     if (call.bool && !(h.ret && h.ret.base === 'bool' && !h.ret.ptr)) {
       throw new CError(`${call.name} é usada como condição: ela precisa devolver bool`, 0);
     }
@@ -1273,10 +1313,20 @@
 
     /** As variáveis declaradas depois das from primeiras deixam de existir. */
     endScope(from) {
-      for (const v of this.s.vars.splice(from)) {
+      for (const v of this.dropFrom(from)) {
         this.s.dead.push({ name: v.name, addr: v.addr, end: v.addr + this.bytesOf(v) });
         if (!v.parent) this.ended.push(v.name); // os campos somem junto com a struct
       }
+    }
+
+    /**
+     * Tira de vars as variáveis depois das from primeiras, e as devolve. Os blocos do heap ficam: eles só
+     * somem com free, e não quando o bloco ou a função em que nasceram termina.
+     */
+    dropFrom(from) {
+      const out = this.s.vars.splice(from);
+      this.s.vars.push(...out.filter((v) => v.heap));
+      return out.filter((v) => !v.heap);
     }
 
     /**
@@ -1347,8 +1397,8 @@
       // O registro muda uma vez só, aqui. As memórias das visitas anteriores o compartilham, e sabem
       // que, para elas, a chamada não tinha terminado pelo relógio: end é maior que o clock delas.
       Object.assign(this.s.calls[id], { done: true, ret: r, end: ++this.s.clock,
-        vars: vars.slice(from).map((v) => ({ ...v, values: [...v.values] })) });
-      for (const v of vars.splice(from)) {
+        vars: vars.slice(from).filter((v) => !v.heap).map((v) => ({ ...v, values: [...v.values] })) });
+      for (const v of this.dropFrom(from)) {
         this.s.dead.push({ name: v.name, addr: v.addr, end: v.addr + this.bytesOf(v), fn: n.name });
       }
       return r || { v: 0, t: INT_T };
@@ -1644,6 +1694,7 @@
 
     /** O valor r convertido para o tipo target, ou um erro se não couber nele. what: quem recebe. */
     coerce(r, target, what, pos) {
+      if (r.alloc) return this.allocate(r.alloc, target, what, pos);
       if (isStruct(target) || isStruct(r.t)) {
         if (isStruct(target) && isStruct(r.t) && r.t.struct === target.struct) return r.v;
         throw new CError(`tipos incompatíveis: ${what} é ${typeName(target)}, mas o valor é ${typeName(r.t)}`, pos);
@@ -1668,7 +1719,13 @@
 
     exec(stmt) {
       if (stmt.k === 'decl') stmt.decls.forEach((d) => this.declare(d));
-      else if (stmt.k === 'expr') this.eval(stmt.e);
+      else if (stmt.k === 'expr') {
+        const e = stmt.e;
+        if (e.k === 'call' && (e.name === 'malloc' || e.name === 'calloc')) {
+          throw new CError(`o endereço devolvido pelo ${e.name} se perde aqui: guarde-o num ponteiro, como int *p = ${e.name}(...);`, e.pos);
+        }
+        this.eval(e);
+      }
     }
 
     declare(d) {
@@ -1713,6 +1770,7 @@
       }
       this.s.vars.push(v);
       this.s.nextAddr = addr + es * len;
+      this.checkStack(addr);
       this.created.add(id);
 
       const init = d.init;
@@ -1744,6 +1802,11 @@
         this.assignCell({ v, idx: 0 }, this.eval(e), d.pos);
       }
       return v;
+    }
+
+    /** A pilha cresceu até encostar no heap? */
+    checkStack(addr) {
+      if (addr < HEAP_START && this.s.nextAddr > HEAP_START) throw new CError('a memória da pilha acabou: ela chegou ao começo do heap', 0);
     }
 
     /** O id de uma variável nova: o nome, com a função (soma.x), o nível da recursão (fat@2.n) e #2 se esconde outra. */
@@ -1798,6 +1861,7 @@
       if (d.isArray) elements(rec);
       else fill(rec);
       this.s.nextAddr = addr + def.size * len;
+      this.checkStack(addr);
       this.created.add(id);
       if (d.init) this.initStruct(rec, d.init, d.pos);
       return rec;
@@ -1945,6 +2009,9 @@
       }
       const c = cellAt(this.s, addr);
       const dead = !c && this.s.dead.find((v) => addr >= v.addr && addr < v.end);
+      if (dead && dead.freed) {
+        throw new CError(`o endereço ${hex(addr)} é do bloco ${hex(dead.addr)}, que já foi liberado com free: o ponteiro ficou pendurado (num programa real, o resultado seria imprevisível)`, pos);
+      }
       if (dead) {
         const when = dead.fn ? `quando a função ${dead.fn} terminou` : 'no fim do bloco dela';
         throw new CError(`o endereço ${hex(addr)} era da variável '${dead.name}', que deixou de existir ${when}`, pos);
@@ -2016,6 +2083,10 @@
         }
         case 'cast': {
           const r = this.eval(n.e);
+          if (r.alloc) {
+            if (!isPtr(n.type)) throw new CError(`o ${r.alloc.fn} devolve um endereço: converta-o para um ponteiro, como (int*) ${r.alloc.fn}(...)`, n.pos);
+            return { v: this.allocate(r.alloc, n.type, `o cast para ${typeName(n.type)}`, n.pos), t: n.type };
+          }
           if (isStruct(r.t) || isStruct(n.type)) throw new CError('não dá para converter structs com cast', n.pos);
           if (isPtr(n.type) && isFloatT(r.t)) throw new CError('não dá para converter um número real em ponteiro', n.pos);
           if (isPtr(r.t) && isFloatT(n.type)) throw new CError('não dá para converter um ponteiro em número real', n.pos);
@@ -2206,6 +2277,23 @@
           }
           return { v, t: DOUBLE_T };
         }
+        case 'malloc': {
+          this.arity(n, 1);
+          const bytes = this.intArg(n, 0, 'o número de bytes');
+          if (bytes <= 0) throw new CError(`malloc(${bytes}) não pede memória nenhuma: peça bytes, como malloc(sizeof(int))`, n.args[0].pos);
+          return { v: 0, t: VOIDP_T, alloc: { fn: 'malloc', bytes } };
+        }
+        case 'calloc': {
+          this.arity(n, 2);
+          const count = this.intArg(n, 0, 'o número de elementos');
+          const size = this.intArg(n, 1, 'o tamanho de cada elemento');
+          if (count <= 0 || size <= 0) throw new CError(`calloc(${count}, ${size}) não pede memória nenhuma: use calloc(n, sizeof(int))`, n.pos);
+          return { v: 0, t: VOIDP_T, alloc: { fn: 'calloc', bytes: count * size, zero: true } };
+        }
+        case 'free':
+          this.arity(n, 1);
+          this.free(n.args[0]);
+          return { v: 0, t: INT_T };
         case 'srand':
           this.arity(n, 1);
           this.s.rng = seedRng(this.intArg(n, 0, 'uma semente inteira'));
@@ -2215,6 +2303,78 @@
           if (!this.s.rng) this.s.rng = seedRng(1); // sem srand, é como srand(1)
           return { v: nextRand(this.s.rng), t: INT_T };
       }
+    }
+
+    // ------------------------------------------------------------ heap
+
+    /**
+     * Cria o bloco pedido ao malloc (ou ao calloc), quando o endereço é guardado num ponteiro: o tipo do
+     * ponteiro diz o que há no bloco. int *v = malloc(5 * sizeof(int)) é um array de 5 int; No *n =
+     * malloc(sizeof(No)), uma struct. Devolve o endereço do bloco.
+     */
+    allocate(alloc, target, what, pos) {
+      if (!isPtr(target)) {
+        throw new CError(`${what} é ${typeName(target)}: o endereço devolvido pelo ${alloc.fn} vai para um ponteiro, como int *p = ${alloc.fn}(...);`, pos);
+      }
+      const t = pointee(target);
+      const es = this.size(t);
+      const tn = typeName(t);
+      const hint = alloc.fn === 'calloc' ? `calloc(n, sizeof(${tn}))` : es === 1 ? `malloc(n)` : `malloc(n * sizeof(${tn}))`;
+      if (alloc.bytes % es) {
+        throw new CError(`o ${alloc.fn} pediu ${alloc.bytes} bytes, que não dão um número inteiro de ${tn} (${es} bytes cada): use ${hint}`, pos);
+      }
+      const len = alloc.bytes / es;
+      if (len > MAX_ARRAY) throw new CError(`peça blocos de até ${MAX_ARRAY} ${tn}, para caber na tela (este teria ${len})`, pos);
+      const align = alignOf(t, this.s);
+      const addr = Math.ceil(this.s.heapAddr / align) * align;
+      // o bloco é declarado como uma variável, mas no heap: fora de qualquer função, com o endereço por nome
+      const saved = { fn: this.fn, next: this.s.nextAddr };
+      const from = this.s.vars.length;
+      this.fn = null;
+      this.s.nextAddr = addr;
+      let v;
+      try {
+        v = this.declare({ name: hex(addr), type: t, isArray: len > 1, arrayLen: { k: 'num', v: len, isFloat: false }, init: null, pos });
+      } finally {
+        this.s.heapAddr = this.s.nextAddr;
+        this.s.nextAddr = saved.next;
+        this.fn = saved.fn;
+      }
+      for (const x of this.s.vars.slice(from)) x.heap = true;
+      v.by = alloc.fn;
+      if (alloc.zero) {
+        // o calloc zera a memória
+        for (const c of v.struct ? leavesOf(this.s, v) : v.values.map((_, idx) => ({ v, idx }))) c.v.values[c.idx] = convert(0, c.v.type);
+      }
+      return addr;
+    }
+
+    /** free(p): o bloco para onde p aponta deixa de existir. free(NULL) não faz nada, como no C. */
+    free(a) {
+      const r = this.eval(a);
+      if (r.alloc) throw new CError(`free(${r.alloc.fn}(...)) devolveria a memória logo depois de pedi-la: guarde o endereço num ponteiro`, a.pos);
+      if (!isPtr(r.t)) throw new CError(`free recebe um ponteiro com o endereço devolvido pelo malloc, mas recebeu ${typeName(r.t)}`, a.pos);
+      if (r.v === 0) return;
+      const block = this.s.vars.find((v) => v.heap && !v.parent && r.v >= v.addr && r.v < v.addr + this.bytesOf(v));
+      if (!block) {
+        const c = cellAt(this.s, r.v);
+        const dead = !c && this.s.dead.find((v) => r.v >= v.addr && r.v < v.end);
+        const whose = c ? `é de ${cellName(c)}, uma variável comum` : dead ? `era de '${dead.name}', uma variável comum` : 'não pertence a nenhuma variável';
+        throw new CError(`free só libera memória pedida com malloc ou calloc, e ${hex(r.v)} ${whose}: ela some sozinha quando o bloco ou a função dela termina`, a.pos);
+      }
+      if (block.freed) {
+        throw new CError(`o bloco em ${hex(block.addr)} já foi liberado: chamar free duas vezes para o mesmo bloco é um erro (double free)`, a.pos);
+      }
+      if (block.addr !== r.v) {
+        throw new CError(`free precisa do endereço do começo do bloco (${hex(block.addr)}), e não de um ponto no meio dele (${hex(r.v)})`, a.pos);
+      }
+      const mark = (v) => {
+        v.freed = true;
+        kidsOf(this.s, v).forEach(mark);
+      };
+      mark(block);
+      this.s.dead.push({ name: block.name, addr: block.addr, end: block.addr + this.bytesOf(block), freed: true });
+      this.changed.add(block.id);
     }
 
     callString(n) {
@@ -2525,6 +2685,8 @@
       const fmt = fmtNode.k === 'str' ? fmtNode.v : this.readString(this.eval(fmtNode), fmtNode.pos, 'o formato do printf');
       // avalia todos os argumentos antes, como o C faz antes de chamar a função
       const args = rest.map((a) => ({ ...(a.k === 'str' ? { str: a.v, t: pointerTo({ ...INT_T, base: 'char' }) } : this.eval(a)), pos: a.pos }));
+      const alloc = args.find((a) => a.alloc);
+      if (alloc) throw new CError(`o endereço devolvido pelo ${alloc.alloc.fn} se perde aqui: guarde-o num ponteiro antes`, alloc.pos);
       const whole = args.find((a) => isStruct(a.t));
       if (whole) throw new CError(`o printf não imprime uma struct inteira: imprima campo a campo, como ${exprText(rest[args.indexOf(whole)])}.x`, whole.pos);
       let ai = 0;
@@ -2636,6 +2798,8 @@
     }
 
     binop(op, a, b, pos) {
+      const alloc = (a.alloc || b.alloc);
+      if (alloc) throw new CError(`o endereço devolvido pelo ${alloc.fn} precisa ir direto para um ponteiro, como int *p = ${alloc.fn}(...);`, pos);
       if (isStruct(a.t) || isStruct(b.t)) {
         if (op === '==' || op === '!=') throw new CError(`structs não se comparam com ${op}: compare campo a campo, como a.x ${op} b.x`, pos);
         throw new CError(`o operador '${op}' não funciona com structs`, pos);
@@ -2786,6 +2950,7 @@
     try {
       const stmts = new Parser(line, state.libs, state.types).parseProgram();
       found = scanCalls(stmts, state.funcs, { fn: null, writing: [], vars: new Set(state.vars.map((v) => v.name)) });
+      wantType(found, ex);
       indent = indentOf(state, line);
       ex.run(stmts, state.lines, indent);
       if (found) return pend(); // a chamada foi pulada, mas a função precisa existir
@@ -2859,6 +3024,7 @@
       for (const x of defs.slice(0, -1)) for (const v of x.ctl.flatMap((fr) => fr.names || [])) foreign[v.name] = x.name;
       const check = new Exec({ ...createState(), libs: state.libs, types: state.types, funcs, ctl: d.ctl, foreign });
       check.fn = name;
+      wantType(found, check);
       check.visit(at);
       for (const st of stmts) {
         if (!d.ctl.length) throw new CError(`a função ${name} já terminou: continue na próxima linha`, lead);
@@ -3045,6 +3211,8 @@
       const a = alignOf(f.type, { types });
       offset = Math.ceil(offset / a) * a;
       const field = { ...f, offset };
+      // struct No *prox; dentro do typedef: o nome do tipo só ficou conhecido agora
+      if (alias && f.type.struct === key) field.type = { ...f.type, sname: alias };
       offset += sizeOf(f.type, { types }) * f.len;
       align = Math.max(align, a);
       return field;
@@ -3134,9 +3302,12 @@
     if (type.ptr > 0) {
       if (v === 0) return { text: 'NULL' };
       const rec = type.ptr === 1 && type.base === 'struct' && recordAt(state, v, type.struct);
-      if (rec) return { text: hex(v), target: rec.name };
+      // no heap, o nome é o próprio endereço: a seta diz só que é o heap
+      const shown = (x, name) => (x.heap ? name.replace(/^0x[0-9a-f]+/, 'heap') : name);
+      if (rec) return { text: hex(v), target: shown(rec, rec.name) };
       const c = cellAt(state, v);
-      return { text: hex(v), target: c ? cellName(c) : null };
+      if (!c && state.dead.some((d) => d.freed && v >= d.addr && v < d.end)) return { text: hex(v), target: 'liberado' };
+      return { text: hex(v), target: c ? shown(c.v, cellName(c)) : null };
     }
     if (type.base === 'bool') return { text: v ? 'true' : 'false', sub: String(v) };
     if (type.base === 'char') {

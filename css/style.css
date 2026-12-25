@@ -550,6 +550,7 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 }
 
 .arrows .link { fill: none; stroke: currentColor; stroke-width: 2; opacity: 0.85; }
+.arrows .null-end { fill: currentColor; font: 700 14px var(--mono); }
 
 .cells {
   display: flex;
@@ -586,6 +587,20 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 }
 
 .frame-head code { color: var(--fn); font-size: 13px; font-weight: 600; }
+
+/* o heap: uma faixa acima dos quadros, com os blocos do malloc lado a lado */
+.frame.heap {
+  border: 2px dashed color-mix(in srgb, var(--pointer) 45%, var(--line));
+  border-radius: 12px;
+  padding: 18px 20px 34px;
+  background: color-mix(in srgb, var(--pointer) 5%, transparent);
+}
+.var.is-freed { opacity: 0.45; }
+.var.is-freed .cell,
+.var.is-freed .struct-body { border-style: dashed; }
+.var.is-leak > .var-cells > .cell,
+.var.is-leak > .struct-body { border-color: var(--danger); }
+.arrows .link.dangling { stroke: var(--danger); stroke-dasharray: 5 4; }
 
 /* modo blocos: cada chamada é um bloco com a chamada, a execução e o retorno */
 .call {
@@ -642,16 +657,17 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 .var.is-param .var-meta { display: none; } /* tipo, endereço e tamanho só nas outras variáveis */
 .var.is-param { flex-direction: row; align-items: center; gap: 8px; } /* o nome à esquerda da caixa: n = [3] */
 .var.is-param > .var-name::after { content: ' ='; color: var(--muted); font-weight: 400; }
-/* uma struct como parâmetro: os campos, menores, dentro da moldura */
-.var.is-param > .struct-body { padding: 6px 8px; gap: 8px 10px; border-radius: 7px; }
-.var.is-param .is-field > .var-name { font-size: 11px; }
-.var.is-param .is-field.is-array { padding-bottom: 14px; }
-.var.is-param .is-field .cell .idx { bottom: -16px; font-size: 9px; }
+/* uma struct como parâmetro, ou no heap (is-compact): só os nomes dos campos e as caixas, menores, dentro da moldura */
+.var.is-compact .is-field .var-meta { display: none; }
+:is(.var.is-param, .var.is-compact) > .struct-body { padding: 6px 8px; gap: 8px 10px; border-radius: 7px; }
+:is(.var.is-param, .var.is-compact) .is-field > .var-name { font-size: 11px; }
+:is(.var.is-param, .var.is-compact) .is-field.is-array { padding-bottom: 14px; }
+:is(.var.is-param, .var.is-compact) .is-field .cell .idx { bottom: -16px; font-size: 9px; }
 /* a caixa do parâmetro tem metade do tamanho das outras */
-.var.is-param .cell { min-width: 34px; min-height: 26px; padding: 3px 6px; border-radius: 5px; }
-.var.is-param .cell .val { font-size: 13px; }
-.var.is-param .cell.is-ptr .val { font-size: 10px; }
-.var.is-param .cell .sub { font-size: 8px; }
+:is(.var.is-param, .var.is-compact) .cell { min-width: 34px; min-height: 26px; padding: 3px 6px; border-radius: 5px; }
+:is(.var.is-param, .var.is-compact) .cell .val { font-size: 13px; }
+:is(.var.is-param, .var.is-compact) .cell.is-ptr .val { font-size: 10px; }
+:is(.var.is-param, .var.is-compact) .cell .sub { font-size: 8px; }
 .call.is-done > .call-head .var { opacity: 0.4; }
 .call.is-done > .call-head .var .var { opacity: 1; } /* a struct já fica apagada: os campos, não de novo */
 .call.is-done .struct-body { border-style: dashed; }
