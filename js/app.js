@@ -889,7 +889,7 @@
   }
 
   /**
-   * O heap: uma faixa acima dos quadros (e, no modo blocos, acima do bloco da main), que só aparece
+   * O heap: uma faixa acima dos quadros (no modo blocos, abaixo do bloco da main), que só aparece
    * depois do primeiro malloc. Os blocos ficam lado a lado, da esquerda para a direita, na ordem dos
    * endereços, como os nós de uma lista ligada. Um bloco liberado fica apagado; um que nenhum ponteiro
    * alcança mais vazou, e fica em vermelho.
@@ -1015,21 +1015,24 @@
       }
       return box;
     };
+    els.cells.append(block(null));
+    // no modo blocos, o desenho cresce para baixo: o heap fica embaixo do bloco da main
     const heap = heapBand(st, (v) => `heap:${v.id}`);
     if (heap) els.cells.append(heap);
-    els.cells.append(block(null));
   }
 
   /**
    * No modo blocos, o desenho cresce para baixo: a rolagem desce sozinha até o que acabou de
-   * acontecer, o fim do bloco em execução (na main, o último item dela). Só a cada desenho novo:
+   * acontecer, o fim do bloco em execução (na main, o último item dela), ou o heap, se houver. Só a cada desenho novo:
    * entre um e outro, o usuário rola para onde quiser.
    */
   function followBlocks() {
     const running = els.cells.querySelector('.call.is-running');
     if (!running) return;
     const isMain = !running.querySelector(':scope > .call-ret');
-    const target = isMain ? running.querySelector(':scope > .call-body > :last-child') : running;
+    // com o heap na tela, embaixo de tudo, a rolagem desce até ele, para ele aparecer sempre
+    const target = els.cells.querySelector(':scope > .frame.heap')
+      || (isMain ? running.querySelector(':scope > .call-body > :last-child') : running);
     if (!target) return;
     const PAD = 24;
     const r = target.getBoundingClientRect();
@@ -1189,7 +1192,8 @@
     const svg = els.arrows;
     const base = inner.getBoundingClientRect();
 
-    let out = '<defs><marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>';
+    let out = '<defs><marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>'
+      + '<marker id="head-sm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>';
     inner.querySelectorAll('.cell.is-pointer').forEach((src) => {
       // um ponteiro para struct aponta para a caixa dela; os outros, para uma célula
       const dst = (src.dataset.stype && inner.querySelector(`.is-struct:not(.is-array)[data-addr="${src.dataset.target}"][data-stype="${src.dataset.stype}"]`))
@@ -1200,10 +1204,13 @@
       const av = src.closest('.var').getBoundingClientRect();
       const bv = dst.closest('.var').getBoundingClientRect();
       // um ponteiro para um bloco liberado ficou pendurado: a seta fica tracejada
-      const link = dst.closest('.is-freed') ? 'link dangling' : 'link';
+      // de fora do heap para dentro dele: uma seta mais fina e tracejada, para não pesar no desenho
+      const toHeap = !src.closest('.frame.heap') && dst.closest('.frame.heap');
+      const link = dst.closest('.is-freed') ? 'link dangling' : toHeap ? 'link to-heap' : 'link';
+      const head = toHeap ? 'head-sm' : 'head';
       const side = sideArrow(src, dst, a, base);
       if (side) {
-        out += side.replace('class="link"', `class="${link}"`);
+        out += side.replace('class="link"', `class="${link}"`).replace('url(#head)', `url(#${head})`).replace('r="3"', `r="${toHeap ? 2 : 3}"`);
         return;
       }
       const sx = a.left + a.width / 2 - base.left;
@@ -1225,7 +1232,7 @@
         ty = bv.bottom - base.top + 4;
         d = `M${sx},${sy} C${sx},${sy - 50} ${tx},${ty + 50} ${tx},${ty}`;
       }
-      out += `<circle cx="${sx}" cy="${sy}" r="3" fill="currentColor"/><path class="${link}" d="${d}" marker-end="url(#head)"/>`;
+      out += `<circle cx="${sx}" cy="${sy}" r="${toHeap ? 2 : 3}" fill="currentColor"/><path class="${link}" d="${d}" marker-end="url(#${head})"/>`;
     });
     // um ponteiro NULL: uma seta curta, para a direita, até //. Numa fileira de células, com outra à direita,
     // a seta sobe; na caixa de um parâmetro, no título, não há espaço para ela

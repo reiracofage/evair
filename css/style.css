@@ -601,6 +601,7 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 .var.is-leak > .var-cells > .cell,
 .var.is-leak > .struct-body { border-color: var(--danger); }
 .arrows .link.dangling { stroke: var(--danger); stroke-dasharray: 5 4; }
+.arrows .link.to-heap { stroke-width: 1.25; stroke-dasharray: 4 3; }
 
 /* modo blocos: cada chamada é um bloco com a chamada, a execução e o retorno */
 .call {

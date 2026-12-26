@@ -136,7 +136,8 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   esquerda, só quando esse lado é o mais perto, está livre (numa fileira de células, só o da primeira) e nenhuma
   outra caixa está no caminho; aí ela sai da direita da célula do ponteiro. De um ponteiro NULL (`is-null`) sai uma
   seta curta para a direita, até `//` (para cima, se houver outra célula à direita dele); na caixa de um parâmetro,
-  não.
+  não. A seta de um ponteiro de fora do heap para dentro dele é mais fina e tracejada (`to-heap`, ponta `head-sm`);
+  a de um ponteiro do heap para o heap é como as outras.
   No modo pilha, depois do título vem o status: "em execução" no de cima, e "esperando fat"
   nos de baixo, a main inclusive.
 - Na memória, com funções no programa, cada chamada em andamento tem um quadro, acima do da main, e as
@@ -148,8 +149,8 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   chamada feita de dentro de outra fica dentro do bloco dela, entre as variáveis, na ordem dos endereços. O
   bloco de uma chamada que terminou fica, apagado, com as variáveis do fim, sem setas nem destaques. Sem
   funções no programa, os dois modos são iguais. As posições arrastadas são separadas por modo e por chamada.
-  A cada desenho, a rolagem desce sozinha até o fim do bloco em execução, ou o último item da main
-  (`followBlocks`); entre um desenho e outro, o usuário rola livremente.
+  A cada desenho, a rolagem desce sozinha até o fim do bloco em execução, ou o último item da main, ou, se houver
+  heap, até o fim dele, para ele aparecer sempre (`followBlocks`); entre um desenho e outro, o usuário rola livremente.
   As variáveis entre dois blocos formam um trecho (`.call-seg`), e só são arrastadas dentro dele: a que
   nasceu depois de uma chamada nunca sobe acima do bloco dela, e a que nasceu antes nunca desce abaixo.
 - Structs: uma linha que começa com `struct Nome {`, `typedef struct {` ou `typedef struct Nome {` (`STRUCT_OPEN`)
@@ -180,7 +181,7 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   função termina. O `free` marca o bloco e os campos com `freed: true` e põe o bloco em `dead` (`freed: true`): ele
   continua em vars para a tela, mas `cellAt`, `recordAt` e `arrayFrom` o pulam, e o acesso dá o erro do ponteiro
   pendurado. Na tela, a caixa de um ponteiro para o heap diz `→ heap` (ou `→ heap[2]`, `→ liberado`).
-  - Na memória, `heapBand` desenha a faixa do heap acima dos quadros (no modo blocos, acima do bloco da main), só
+  - Na memória, `heapBand` desenha a faixa do heap acima dos quadros (no modo blocos, abaixo do bloco da main), só
     quando há algum bloco, com os blocos lado a lado, por endereço, sem título. Um bloco não tem nome (o endereço)
     nem linha de baixo: o tipo, o endereço e o tamanho ficam na dica (`title`). Uma struct no heap tem o estilo da
     struct de um parâmetro (`is-compact`): só os nomes dos campos e as caixas, menores. Depois de um arraste no
