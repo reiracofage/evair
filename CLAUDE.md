@@ -163,6 +163,10 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   `from` e `to` no texto (`Parser.span`), e `stmt`/`src` não são enumeráveis, para não criar ciclos na árvore. A chamada feita
   num argumento de outra, como g em `f(g(1))`, fica solta antes da linha. Os blocos crescem com a linha
   (`min-width: max-content`), e a memória rola para o lado.
+  Um clique no título de um bloco (a chamada; a main não) o esconde: fica só o título (`is-collapsed`), e o que há
+  dentro dele, blocos inclusive, não é desenhado. Outro clique o mostra. Os escondidos ficam em `hidden` (ids das
+  chamadas, que são sempre os mesmos ao rodar de novo), e um id que passa do número de chamadas sai dele. Esconder
+  ou mostrar não move a rolagem (`renderMemory(false)`).
   As variáveis entre dois blocos formam um trecho (`.call-seg`), e só são arrastadas dentro dele: a que
   nasceu depois de uma chamada nunca sobe acima do bloco dela, e a que nasceu antes nunca desce abaixo.
 - Structs: uma linha que começa com `struct Nome {`, `typedef struct {` ou `typedef struct Nome {` (`STRUCT_OPEN`)
@@ -232,8 +236,8 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   Chrome e no Edge), ou com um `prompt` nos outros, e aí o arquivo vai para os downloads. A sugestão é o nome do
   último arquivo salvo ou aberto (`fileName`, "programa" no começo). Salva um arquivo `.evair`, um JSON (`formato: 'evair'`, `versao`) com o que o usuário
   fez, e não a memória: as linhas (`codigo`, e em `entrada` o que o scanf dela leu, o `h.given`), o scanf esperando
-  (`esperando`), o texto da caixa (`digitando`), o passo (`passo`, null no fim), o modo, o `separado` e as posições
-  arrastadas. Abrir (`#open`, Ctrl+O) roda as linhas de novo (`replay`, que não altera nada até dar certo) e a
+  (`esperando`), o texto da caixa (`digitando`), o passo (`passo`, null no fim), o modo, o `separado`, as posições
+  arrastadas e os blocos escondidos (`escondidos`, desde a versão 2). Abrir (`#open`, Ctrl+O) roda as linhas de novo (`replay`, que não altera nada até dar certo) e a
   memória volta igual, porque o interpretador é determinístico, até o `rand()`. Se uma linha falhar, nada muda
   e o erro diz qual foi. Ao mudar o formato do arquivo, aumente `FILE_VERSION` e continue abrindo os antigos.
 - A divisa entre o código e a memória (`#divider`) é arrastada com o mouse: ela muda `--code-w` na `.split`,

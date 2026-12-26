@@ -636,6 +636,11 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 }
 
 .call-head { border-bottom: 1px solid var(--line); padding: 10px 14px; }
+/* um clique no título esconde o bloco, ou o mostra de novo */
+.call-head.is-toggle { cursor: pointer; border-radius: 10px 10px 0 0; }
+.call.is-collapsed > .call-head { border-radius: 10px; }
+.call-head.is-toggle:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.call.is-collapsed > .call-head { border-bottom: 0; }
 .call-ret { border-top: 1px solid var(--line); min-height: 30px; }
 .call-head code { color: var(--fn); font: 600 13px var(--mono); }
 .call-ret code { color: var(--text); font: 600 14px var(--mono); white-space: pre; }

@@ -71,6 +71,9 @@
   // Posições escolhidas pelo usuário ao arrastar: id da variável -> { x, y }.
   // Variáveis sem posição seguem o arranjo automático, abaixo das arrastadas.
   const positions = new Map();
+  // No modo blocos, os ids das chamadas cujo bloco está escondido: só o título (a chamada) aparece.
+  // Os ids são a ordem das chamadas, que é sempre a mesma: o interpretador é determinístico.
+  const hidden = new Set();
 
   const current = () => states[states.length - 1];
 
@@ -539,6 +542,7 @@
     history.length = 0;
     states.length = 1;
     positions.clear();
+    hidden.clear();
     last = null;
     step = null;
     redo = null;
@@ -829,7 +833,8 @@
     renderMemory();
   }
 
-  function renderMemory() {
+  /** follow: a rolagem do modo blocos acompanha o que acabou de acontecer (não ao esconder um bloco). */
+  function renderMemory(follow = true) {
     const st = viewed();
     els.cells.innerHTML = '';
     // Sem funções no programa, os dois modos são iguais: as variáveis, sem quadro.
@@ -837,7 +842,7 @@
     if (framed && blocks) renderBlocks(st);
     else renderStack(st, framed);
     applyPositions();
-    if (framed && blocks) followBlocks();
+    if (framed && blocks && follow) followBlocks();
 
     els.arrange.disabled = positions.size === 0;
     drawArrows();
@@ -961,6 +966,9 @@
    */
   function renderBlocks(st) {
     const calls = C.callsOf(st); // como estavam neste passo
+    // um id escondido que não existe mais (a chamada foi desfeita) não esconde a chamada nova que o receber
+    const total = C.callsOf(current()).length;
+    for (const id of hidden) if (id >= total) hidden.delete(id);
     const live = calls.filter((c) => !c.done);
     const running = live.length ? live[live.length - 1].id : null;
     const block = (c) => {
@@ -976,7 +984,21 @@
       if (c) {
         head.append(c.id === elidedCall(st, live) ? elided() : callHead(st, c, own, keyFor, !c.done, pool));
         const by = c.parent === null ? 'main' : calls[c.parent].fn;
-        head.title = `Chamada por ${by}`;
+        const shut = hidden.has(c.id);
+        head.title = `Chamada por ${by}. Clique para ${shut ? 'mostrar' : 'esconder'} o bloco`;
+        head.classList.add('is-toggle');
+        // um clique no título esconde o bloco, com tudo o que há dentro dele, ou o mostra de novo
+        head.addEventListener('click', () => {
+          if (shut) hidden.delete(c.id);
+          else hidden.add(c.id);
+          if (last) last = { ...last, replay: true }; // nada nasce de novo
+          renderMemory(false);
+        });
+        if (shut) {
+          box.classList.add('is-collapsed');
+          box.append(head);
+          return box;
+        }
       } else {
         head.append(el('code', null, 'main()'));
       }
@@ -1522,7 +1544,7 @@
   // e o que está na tela (o passo da linha do tempo, o modo, as posições arrastadas...). Ao abrir, as
   // linhas rodam de novo, e a memória volta igual: o interpretador é determinístico, até o rand().
   const FILE_FORMAT = 'evair';
-  const FILE_VERSION = 1;
+  const FILE_VERSION = 2; // 2: escondidos
 
   let fileName = 'programa'; // o nome do último arquivo salvo ou aberto, sugerido ao salvar
 
@@ -1543,6 +1565,7 @@
       modo: blocks ? 'blocos' : 'pilha',
       separado: split,
       posicoes: Object.fromEntries(positions),
+      escondidos: [...hidden].sort((a, b) => a - b), // os blocos escondidos no modo blocos
     };
     const blob = new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' });
     // Onde há a janela de salvar do sistema (Chrome, Edge), ela pede o nome e a pasta
@@ -1619,6 +1642,8 @@
     for (const [id, p] of Object.entries(data.posicoes || {})) {
       if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) positions.set(id, { x: p.x, y: p.y });
     }
+    hidden.clear(); // na versão 1 não há escondidos: tudo aparece
+    for (const id of Array.isArray(data.escondidos) ? data.escondidos : []) if (Number.isInteger(id)) hidden.add(id);
     recall = null;
     redo = null;
     clearError();
