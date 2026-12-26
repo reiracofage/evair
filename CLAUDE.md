@@ -151,6 +151,18 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   funções no programa, os dois modos são iguais. As posições arrastadas são separadas por modo e por chamada.
   A cada desenho, a rolagem desce sozinha até o fim do bloco em execução, ou o último item da main, ou, se houver
   heap, até o fim dele, para ele aparecer sempre (`followBlocks`); entre um desenho e outro, o usuário rola livremente.
+  Uma chamada feita numa atribuição, numa declaração com valor ou num return (`Parser.tagCalls`) guarda em `calls[].expr`
+  o texto da instrução e onde ela está nele (`from`, `to`; `run` junta as chamadas da mesma execução da instrução).
+  O modo blocos (só ele) escreve a instrução com os blocos no lugar das chamadas (`exprLine`, `.call-expr`):
+  `x = 2 + [bloco]`, e `[bloco] + fib(n - 2)` num return (a que ainda não aconteceu fica como texto), sempre sem o `;`.
+  Numa declaração, sem o tipo (`int s = f(1);` vira `s = [bloco]`); num return, só a expressão, sem o `return`.
+  As partes sem chamadas e sem efeito (`n`, `v[0]`, `2 * k`, `(k + 1)`, `*p`) aparecem pelo valor que tinham na
+  primeira chamada da instrução: `n * fat(n - 1)` vira `3 * [bloco]` (`Exec.knownValues`, em `expr.values`). A
+  maior parte possível vira um valor só (`v[0] + 2 * k + f()` vira `9 + [bloco]`); o lado esquerdo da atribuição, as
+  constantes escritas e o que daria erro (lixo, índice fora) ficam como estão. Para isso, os nós das expressões têm
+  `from` e `to` no texto (`Parser.span`), e `stmt`/`src` não são enumeráveis, para não criar ciclos na árvore. A chamada feita
+  num argumento de outra, como g em `f(g(1))`, fica solta antes da linha. Os blocos crescem com a linha
+  (`min-width: max-content`), e a memória rola para o lado.
   As variáveis entre dois blocos formam um trecho (`.call-seg`), e só são arrastadas dentro dele: a que
   nasceu depois de uma chamada nunca sobe acima do bloco dela, e a que nasceu antes nunca desce abaixo.
 - Structs: uma linha que começa com `struct Nome {`, `typedef struct {` ou `typedef struct Nome {` (`STRUCT_OPEN`)

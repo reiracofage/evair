@@ -609,6 +609,7 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
   border-radius: 10px;
   background: color-mix(in srgb, var(--panel) 55%, transparent);
   transition: opacity 0.3s;
+  min-width: max-content; /* cresce com a linha de uma instrução com blocos dentro */
 }
 
 .call.is-running { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
@@ -645,7 +646,12 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 /* as variáveis entre duas chamadas; embaixo, espaço para as setas passarem */
 .call-seg { gap: 44px 36px; padding-bottom: 22px; }
 /* das variáveis até o bloco da próxima chamada: metade dos 38px (22 do trecho + 16 do espaço entre eles) */
-.call-seg + .call { margin-top: -19px; }
+.call-seg + .call,
+.call-seg + .call-expr { margin-top: -19px; }
+/* a instrução que fez a chamada, com o bloco no lugar dela: x = 2 + [bloco] */
+.call-expr { display: flex; align-items: center; gap: 10px; width: max-content; }
+.call-expr-text { color: var(--text); font: 600 14px var(--mono); white-space: pre; }
+.call.is-done > .call-body > .call-expr > .call-expr-text { opacity: 0.6; }
 
 /* o título de uma chamada: fat( [n] ), com as caixas dos parâmetros */
 .params { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }

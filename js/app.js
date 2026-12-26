@@ -984,16 +984,18 @@
       const vars = all.slice(own.length);
       const items = [
         ...vars.map((v) => ({ at: v.addr, k: 1, node: () => varBox(st, v, keyFor(v), !(c && c.done), { pool }) })),
-        ...calls.filter((d) => d.parent === (c ? c.id : null)).map((d) => ({ at: d.at, k: 0, node: () => block(d) })),
+        ...calls.filter((d) => d.parent === (c ? c.id : null)).map((d) => ({ at: d.at, k: 0, call: d, node: () => block(d) })),
       ].sort((x, y) => x.at - y.at || x.k - y.k);
       if (!items.length && !own.length) body.append(el('p', 'frame-empty', 'sem variáveis'));
       // As variáveis entre duas chamadas formam um trecho, e só são arrastadas dentro dele: as que
       // nasceram antes de uma chamada ficam acima do bloco dela, e as que nasceram depois, abaixo.
       let seg = null;
+      const shown = new Set(); // as chamadas já desenhadas na linha da instrução delas
       for (const it of items) {
         if (it.k === 0) {
+          if (shown.has(it.call.id)) continue;
           seg = null;
-          body.append(it.node());
+          body.append(it.call.expr ? exprLine(it.call, items, shown) : it.node());
           continue;
         }
         if (!seg) body.append((seg = el('div', 'frame-cells call-seg')));
@@ -1014,6 +1016,42 @@
         box.append(ret);
       }
       return box;
+    };
+    /**
+     * A instrução (atribuição, declaração ou return) de onde a chamada c foi feita, escrita como no
+     * código, com os blocos das chamadas dela no lugar delas: x = 2 + [bloco], sem o ;. As chamadas da mesma
+     * execução da instrução (expr.run) entram na mesma linha; a que ainda não aconteceu fica como texto.
+     * A chamada feita num argumento de outra, como g em f(g(1)), fica antes da linha, solta, como as outras.
+     */
+    const exprLine = (c, items, shown) => {
+      const group = items.filter((it) => it.k === 0 && it.call.expr && it.call.expr.run === c.expr.run).map((it) => it.call);
+      group.forEach((d) => shown.add(d.id));
+      const inner = (d) => group.some((o) => o !== d && o.expr.from <= d.expr.from && d.expr.to <= o.expr.to);
+      const frag = document.createDocumentFragment();
+      for (const d of group) if (inner(d)) frag.append(block(d));
+      const line = el('div', 'call-expr');
+      const { text, values = [] } = c.expr;
+      // o texto de from até to, com os valores já conhecidos no lugar das partes: 3 * em vez de n *
+      const piece = (from, to) => {
+        let out = '';
+        let i = from;
+        for (const k of values.filter((x) => x.from >= from && x.to <= to).sort((x, y) => x.from - y.from)) {
+          if (k.from < i) continue;
+          out += text.slice(i, k.from) + k.text;
+          i = k.to;
+        }
+        return (out + text.slice(i, to)).trim();
+      };
+      let at = 0;
+      for (const d of group.filter((o) => !inner(o)).sort((x, y) => x.expr.from - y.expr.from)) {
+        if (d.expr.from > at) line.append(el('code', 'call-expr-text', piece(at, d.expr.from)));
+        line.append(block(d));
+        at = d.expr.to;
+      }
+      if (at < text.length) line.append(el('code', 'call-expr-text', piece(at, text.length)));
+      line.title = 'A instrução que fez a chamada, com o bloco dela no lugar';
+      frag.append(line);
+      return frag;
     };
     els.cells.append(block(null));
     // no modo blocos, o desenho cresce para baixo: o heap fica embaixo do bloco da main

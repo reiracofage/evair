@@ -354,9 +354,11 @@
       if (this.accept('while')) return { k: 'while', c: this.parseCondition('while'), pos: t.pos };
       if (this.accept('for')) return this.parseFor(t);
       if (this.accept('return')) {
+        const start = this.peek().pos;
         const e = this.is(';') ? null : this.parseExpr();
         this.expect(';', "faltou o ';' no fim do return");
-        return { k: 'return', e, pos: t.pos };
+        // na tela, só a expressão, sem o return e sem o ;: n * [bloco]
+        return this.tagCalls({ k: 'return', e, pos: t.pos }, start, this.t[this.i - 1].pos);
       }
       if (t.k === 'id' && CONTROL.has(t.v)) {
         throw new CError(`'${t.v}' ainda não é suportado: por enquanto, do controle de fluxo só há if, else, while e for`, t.pos);
@@ -373,14 +375,44 @@
       if (t.k === 'id' && ['static', 'extern', 'register', 'volatile', 'auto'].includes(t.v)) {
         throw new CError(`o modificador '${t.v}' ainda não é suportado`, t.pos);
       }
-      if (this.isTypeAt()) return this.parseDeclaration();
+      if (this.isTypeAt()) {
+        const d = this.parseDeclaration();
+        // na tela, sem o tipo e sem o ;: s = [bloco]
+        return this.tagCalls(d, d.decls[0].pos, this.t[this.i - 1].pos);
+      }
       if (t.k === 'id' && this.peek(1).k === 'id' && !KEYWORDS.has(this.peek(1).v)) {
         throw new CError(`tipo desconhecido '${t.v}'`, t.pos);
       }
       const e = this.parseExpr();
-      this.expect(';', "faltou o ';' no fim da instrução");
+      const semi = this.expect(';', "faltou o ';' no fim da instrução");
       if (e.k === 'call') e.unused = true; // o valor devolvido é descartado
-      return { k: 'expr', e };
+      const st = { k: 'expr', e };
+      return e.k === 'assign' ? this.tagCalls(st, t.pos, semi.pos) : st; // na tela, sem o ;
+    }
+
+    /**
+     * Uma atribuição, uma declaração ou um return que chama funções do usuário: cada chamada guarda o
+     * texto da instrução (de from até to) e onde ela está nele, para o modo blocos da memória escrever
+     * a instrução com o bloco da chamada no lugar dela: x = 2 + [bloco]
+     */
+    tagCalls(st, from, to) {
+      const src = { text: this.src.slice(from, to), off: from };
+      let found = false;
+      const walk = (n) => {
+        if (!n || typeof n !== 'object') return;
+        if (Array.isArray(n)) return n.forEach(walk);
+        if (n.k === 'call' && n.user && n.end) {
+          // fora das chaves enumeráveis: quem percorre a árvore (como walk, aqui) não volta por ela
+          Object.defineProperty(n, 'stmt', { value: src });
+          found = true;
+        }
+        for (const key of Object.keys(n)) if (key !== 'type' && key !== 'want') walk(n[key]);
+      };
+      // as expressões cujas partes sem chamadas viram valores na tela: o lado esquerdo de x = fica escrito
+      src.roots = st.k === 'decl' ? st.decls.map((d) => d.init).filter(Boolean) : [st.k === 'expr' ? st.e.rhs : st.e];
+      walk(src.roots);
+      if (found) Object.defineProperty(st, 'src', { value: src });
+      return st;
     }
 
     /** A condição entre parênteses de um if ou while. */
@@ -621,8 +653,15 @@
         this.next();
         const r = this.parseBin(level + 1);
         if (COMPARE_OPS.has(t.v)) this.rejectChain(start, l, t, r);
-        l = { k: 'bin', op: t.v, l, r, pos: t.pos };
+        l = this.span({ k: 'bin', op: t.v, l, r, pos: t.pos }, start);
       }
+    }
+
+    /** Marca onde a expressão n está no texto: de from até o fim do último token lido (from, to). */
+    span(n, from) {
+      n.from = from;
+      n.to = this.t[this.i - 1].end;
+      return n;
     }
 
     /**
@@ -650,6 +689,11 @@
     }
 
     parseUnary() {
+      const from = this.peek().pos;
+      return this.span(this.parseUnaryAt(), from); // com os parênteses em volta, se houver: (a + b)
+    }
+
+    parseUnaryAt() {
       const t = this.peek();
       if (t.k === 'op') {
         if (['-', '+', '!', '~', '*', '&'].includes(t.v)) {
@@ -704,8 +748,8 @@
             args.push(this.parseAssign());
             if (!this.accept(',')) break;
           }
-          this.expect(')', "faltou fechar a chamada com ')'");
-          e = { k: 'call', name: e.name, args, pos: e.pos, user: !lib }; // sem biblioteca: é do usuário
+          const close = this.expect(')', "faltou fechar a chamada com ')'");
+          e = { k: 'call', name: e.name, args, pos: e.pos, end: close.pos + 1, user: !lib }; // sem biblioteca: é do usuário
         } else if (this.is('.') || this.is('->')) {
           this.next();
           const name = this.peek();
@@ -1352,7 +1396,7 @@
       }
       checkArgs(f, n);
       const values = f.params.map((p, i) => this.coerce(args[i], p.type, `o parâmetro ${p.name} de ${n.name}`, n.args[i].pos));
-      const saved = { code: this.code, fn: this.fn, frameFrom: this.frameFrom, ctlFrom: this.ctlFrom };
+      const saved = { code: this.code, fn: this.fn, frameFrom: this.frameFrom, ctlFrom: this.ctlFrom, stmt: this.stmt };
       const line = this.line;
       const { ctl, vars } = this.s;
       const from = vars.length;
@@ -1364,8 +1408,13 @@
       // o registro da chamada, para o modo blocos da memória: fica depois que ela termina
       const open = openCall(this.s);
       const id = this.s.calls.length;
+      // a chamada é parte de uma atribuição ou de um return: o texto da instrução e onde ela está nele.
+      // run junta as chamadas da mesma execução da instrução: é o id da primeira.
+      const cur = this.stmt && this.stmt.src === n.stmt ? this.stmt : null;
+      if (cur && cur.run === null) Object.assign(cur, { run: id, values: this.knownValues(n.stmt) });
+      const expr = cur && { text: n.stmt.text, from: n.pos - n.stmt.off, to: n.end - n.stmt.off, run: cur.run, values: cur.values };
       this.s.calls.push({ id, fn: n.name, args: values.map((v, i) => ({ v, t: f.params[i].type, arr: !!args[i].arr })),
-        parent: open ? open.id : null, at: this.s.nextAddr, ret: null, done: false, vars: null });
+        parent: open ? open.id : null, at: this.s.nextAddr, ret: null, done: false, vars: null, ...(expr && { expr }) });
       ctl.push({ k: 'block', run: true, from, names: [], indent: 0, fn: n.name, call: true });
       Object.assign(this, { code: f.code, fn: n.name, frameFrom: from, ctlFrom: depth });
       f.params.forEach((p, i) => {
@@ -1404,6 +1453,39 @@
       return r || { v: 0, t: INT_T };
     }
 
+    /**
+     * As partes da instrução src que não chamam funções nem mudam nada (n, v[0], 2 * n, *p...), com o valor
+     * que têm agora, na chamada: { from, to, text }, com from e to no texto da instrução. O modo blocos as
+     * escreve no lugar do código: 3 * [bloco], em vez de n * [bloco]. Uma parte que daria erro fica como está.
+     */
+    knownValues(src) {
+      const PURE = new Set(['var', 'num', 'index', 'member', 'bin', 'unary', 'cast', 'sizeofType', 'sizeofExpr']);
+      const pure = (n) => PURE.has(n.k) && [n.l, n.r, n.e, n.a, n.i].every((c) => !c || pure(c));
+      const out = [];
+      const walk = (n) => {
+        if (!n || typeof n !== 'object') return;
+        if (n.k === 'call') {
+          if (!n.user) n.args.forEach(walk); // sqrt(n): o n vira o valor; os argumentos de uma do usuário somem no bloco
+          return;
+        }
+        if (pure(n) && n.from !== undefined) {
+          const literal = n.k === 'num' || (n.k === 'unary' && n.e.k === 'num');
+          if (literal) return;
+          try {
+            const r = this.eval(n);
+            if (!isStruct(r.t)) out.push({ from: n.from - src.off, to: n.to - src.off, text: formatValue(this.s, r.v, r.t).text });
+          } catch (e) {
+            if (!(e instanceof CError)) throw e;
+          }
+          return;
+        }
+        for (const c of [n.l, n.r, n.e, n.a, n.i, n.rhs]) walk(c);
+        if (n.k === 'list') n.items.forEach(walk);
+      };
+      src.roots.forEach(walk);
+      return out;
+    }
+
     /** Não veio um else: os ifs que podiam ter um terminaram. */
     closeIfs() {
       while (!this.back && this.top() && this.top().stage === 'after') {
@@ -1415,6 +1497,7 @@
     /** Executa um passo, ou só confere os nomes se ele estiver num trecho pulado. */
     step(st, indent, pc) {
       this.at = null;
+      this.stmt = st.src ? { src: st.src, run: null } : null; // a instrução em execução, para as chamadas dela
       const { ctl } = this.s;
       const f = this.top();
       const owner = f && (f.k === 'while' ? f.word : f.stage === 'then' ? 'if' : 'else');
