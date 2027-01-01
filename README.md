@@ -92,6 +92,15 @@ Usar uma delas sem o `#include` dá um erro dizendo qual biblioteca incluir.
 - **stdlib.h**: `abs labs atoi atol atof rand srand`, e as constantes `RAND_MAX EXIT_SUCCESS EXIT_FAILURE`. O `rand` dá os mesmos números que a glibc do Linux (`srand(1); rand()` dá 1804289383)
 - **stdbool.h**: o tipo `bool` e os valores `true` e `false`
 
+## Constantes
+
+Digite `#define MAX 100` a qualquer momento, até no meio de uma função. A linha vai para o cabeçalho, depois dos
+`#include`, e `MAX` passa a valer 100 em todo o programa, como em `int v[MAX];`. O valor pode ser um número, um
+caractere, outra constante ou uma conta com eles, como `#define DOBRO (2 * MAX)`. O `#define` só define constantes:
+macros com parâmetros, como `#define neg(x) (-x)`, dão erro. O nome não pode ser o de uma variável que já existe, em
+qualquer função, e depois do `#define` nenhuma variável nova pode usá-lo. Atribuir à constante ou pegar o endereço
+dela também dá erro. Desfazer tira a linha.
+
 ## Estrutura
 
 - `index.html`, `css/style.css`: a página

@@ -781,7 +781,7 @@
         fails([], '#include <stdio.h>', 'já está incluída');
         fails([], '#include <time.h>', 'não é suportada');
         fails([], '#include math.h', 'assim');
-        fails([], '#define N 10', 'só o #include');
+        fails([], '#pragma once', 'só o #include e o #define');
       },
       'bool, true e false só existem com a stdbool.h'() {
         fails([], 'bool b;', 'stdbool.h');
@@ -890,6 +890,35 @@
         fails(['#include <stdlib.h>'], 'int *v = malloc(100 * sizeof(int));', 'até 20');
         const z = run(['#include <stdlib.h>', 'double *d = calloc(2, sizeof(double));']).state;
         eq(z.vars.find((x) => x.heap).values.join(), '0,0');
+      },
+      '#define: só constantes, com nomes que não são de variáveis'() {
+        const { state } = run(['#define MAX 5', '#define DOBRO (2 * MAX)', "#define LETRA 'a'", '#define PI 3.14', 'int v[MAX];', 'int d = DOBRO + 1;', 'double r = PI * 2;', 'char c = LETRA;']);
+        eq(state.vars[0].values.length, 5);
+        eq(val(state, 'd'), 11);
+        eq(val(state, 'r'), 6.28);
+        eq(val(state, 'c'), 97);
+        eq(state.defines.MAX.src, '5');
+        const pre = ['#define MAX 5'];
+        fails([], '#define neg(x) (-x)', 'macros com parâmetros');
+        fails([], '#define MAX', 'falta o valor');
+        fails(pre, '#define MAX 7', 'já foi definida');
+        fails(['int x = 1;'], '#define x 3', 'já existe uma variável');
+        fails(['int x = f(1);', 'int f(int a) {', 'int k = a;', 'return k;', '}'], '#define k 3', 'já existe uma variável');
+        fails(['int x = f(1);', 'int f(int a) {', 'return a;', '}'], '#define a 3', 'já existe uma variável');
+        fails(['if (1 > 2) {', 'int z = 1;'], '#define z 3', 'já existe uma variável');
+        fails(['int y = 2;'], '#define N y', 'não é uma constante');
+        fails([], '#define N 1 +', '');
+        fails([], '#define int 3', 'reservada');
+        fails([], '#define printf 3', 'função');
+        fails(pre, 'int MAX = 3;', 'nome de uma constante');
+        fails(pre, 'MAX = 3;', 'é uma constante');
+        fails(pre, 'int *p = &MAX;', 'é uma constante');
+        fails([...pre, 'int x = f(MAX);'], 'int f(int MAX) {', 'nome de uma constante');
+        eq(run([...pre, 'int x = f(MAX);']).state.pending.call.hint, 'int f(int a) {');
+        fails([], '#undef X', 'só o #include e o #define');
+        // definida a qualquer momento, e usada dentro de uma função
+        const f = run(['int x = f(1);', 'int f(int a) {', '#define DEZ 10', 'return a + DEZ;', '}']).state;
+        eq(val(f, 'x'), 11);
       },
       'realloc: bloco novo com o que cabe do antigo, que é liberado'() {
         fails([], 'int *p = realloc(NULL, 4);', 'stdlib.h');

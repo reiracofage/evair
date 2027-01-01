@@ -47,7 +47,7 @@
 
   // history[i] é a i-ésima linha digitada; states[i + 1] é a memória depois dela.
   // h.res.trace são os passos que ela executou: um, ou vários se fechou um while.
-  // As linhas de #include (h.include) aparecem no cabeçalho, não dentro do main.
+  // As linhas de #include (h.include) e de #define (h.define) aparecem no cabeçalho, não dentro do main.
   const history = [];
   const states = [C.createState()];
   let last = null; // resultado da linha em exibição, para destacar o que mudou
@@ -83,7 +83,7 @@
   const current = () => states[states.length - 1];
 
   /**
-   * As linhas na ordem do arquivo: os #include, as funções (cada uma logo acima de quem a chamou),
+   * As linhas na ordem do arquivo: os #include, os #define, as structs, as funções (cada uma logo acima de quem a chamou),
    * a main e a caixa de digitação, que fica dentro da função sendo escrita.
    * Cada item é { kind: 'fixed' | 'line' | 'form' | 'end', n: número da linha, src?, h?, i? }.
    */
@@ -93,6 +93,8 @@
     const w = s ? null : C.writing(st); // com uma struct sendo definida, a caixa fica nela
     const items = [{ kind: 'fixed', src: '#include <stdio.h>' }];
     history.forEach((h) => { if (h.include) items.push({ kind: 'fixed', src: h.src.trim(), include: true }); });
+    // as constantes, logo depois das bibliotecas
+    items.push(...history.filter((h) => h.define).map((h) => ({ kind: 'fixed', src: h.src.trim(), define: true })));
     // as structs, antes das funções
     const structs = history.flatMap((h, i) => (h.struct ? [{ kind: 'struct', h, i }] : []));
     structs.forEach((it) => { if (it.h.struct.opens) it.starts = true; }); // um espaço antes de cada struct
@@ -110,7 +112,7 @@
     }
     items.push(...structs);
     if (s) items.push({ kind: 'form' });
-    const linesOf = (fn) => history.flatMap((h, i) => (!h.include && !h.struct && h.res.fn === fn ? [{ kind: 'line', h, i }] : []));
+    const linesOf = (fn) => history.flatMap((h, i) => (!h.include && !h.define && !h.struct && h.res.fn === fn ? [{ kind: 'line', h, i }] : []));
     const form = { kind: 'form' };
     for (const fn of st.order) {
       if (w && w.need && w.caller === fn) items.push(form);
@@ -135,7 +137,7 @@
    * é escrita, cada linha executa de novo a linha que a chamou (as do mesmo group): só vale a última.
    */
   const steps = () => {
-    const all = history.filter((h) => !h.include && !h.struct).map((h) => h.res);
+    const all = history.filter((h) => !h.include && !h.define && !h.struct).map((h) => h.res);
     if (waiting) all.push(waiting.res);
     const later = new Set();
     const kept = [];
@@ -237,7 +239,7 @@
     const all = sts[sts.length - 1].in + (input || '');
     const used = all.slice(0, all.length - res.state.in.length);
     const read = used && (used.trimStart() || used).replace(/\n?$/, '\n');
-    hist.push({ src, ignored: !!res.ignored, include: res.included || null, struct: res.struct || null, res, given: input, read });
+    hist.push({ src, ignored: !!res.ignored, include: res.included || null, define: res.defined || null, struct: res.struct || null, res, given: input, read });
     sts.push(res.state);
   }
 
@@ -638,12 +640,12 @@
     // a caixa fica entre as linhas enquanto uma função ou uma struct é escrita
     const writing = !!C.writing(current()) || !!C.structOpen(current());
     const newest = history[history.length - 1];
-    const newestInclude = newest && newest.include ? newest.src.trim() : null;
+    const newestInclude = newest && (newest.include || newest.define) ? newest.src.trim() : null;
     const all = steps();
     const done = step === null ? all.length : step;
     const shown = step ? all[step - 1] : null; // passado adiante para não remontar os passos a cada linha
     let now = done ? all[done - 1].at : -1; // a linha destacada
-    while (history[now] && (history[now].include || history[now].struct)) now++;
+    while (history[now] && (history[now].include || history[now].define || history[now].struct)) now++;
     // se é a próxima linha, ainda não digitada, o destaque vai para a caixa de digitação
     els.form.classList.toggle('is-current', now === history.length);
     // a última visita a cada linha até aqui, e a próxima, se houver
@@ -692,10 +694,13 @@
       if (it.kind !== 'line') {
         const li = el('li', 'fixed');
         if (it.starts) li.classList.add('starts');
-        li.title = it.src === newestInclude ? 'Biblioteca incluída: Desfazer a remove' : 'Linha fixa: não pode ser alterada';
+        li.title = it.src === newestInclude ? (it.define ? 'Constante definida: Desfazer a remove' : 'Biblioteca incluída: Desfazer a remove')
+          : it.define ? 'Constante definida com #define' : 'Linha fixa: não pode ser alterada';
         li.append(el('span', 'lineno', String(it.n)));
         const code = el('code');
-        code.innerHTML = highlight(it.src);
+        const def = it.define && /^(#\s*define\s+)(\w+)(.*)$/.exec(it.src);
+        // num #define, o nome não é uma chamada de função, mesmo com ( depois: #define DOBRO (2 * MAX)
+        code.innerHTML = def ? `${escapeHtml(def[1])}<span class="t-def">${def[2]}</span>${highlight(def[3])}` : highlight(it.src);
         li.append(code);
         els.lines.append(li);
         continue;

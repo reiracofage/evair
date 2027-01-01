@@ -73,6 +73,14 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
 - O usuário pode digitar `#include` de `math.h`, `string.h`, `stdlib.h` e `stdbool.h` a qualquer
   momento. A linha vai para o cabeçalho, abaixo das outras bibliotecas, e não conta como linha do
   `main`. Desfazer a tira de novo. Funções e constantes só existem depois do `#include` delas.
+- `#define NOME valor` (a função `define`, a partir de `include`) só define constantes: números, caracteres, outras
+  constantes e contas entre eles (`#define DOBRO (2 * MAX)`), calculados na hora e guardados em `state.defines`
+  (`{ v, t, src }`). Macros com parâmetros dão erro. O nome não pode ser de uma variável que o programa já declarou,
+  em qualquer função (`declaredNames`: vars, dead, nomes das linhas puladas, parâmetros e declarações das funções),
+  nem de função, tipo, constante de biblioteca ou palavra reservada. Depois, nenhuma variável ou parâmetro pode ter
+  o nome (`notDefine`), e atribuir a ela ou pegar o endereço dá erro (`find`). Como o `#include`, a linha pode ser
+  digitada a qualquer momento (até enquanto uma função é escrita) e vai para o cabeçalho (`h.define`), depois dos
+  `#include` e antes das structs e das funções; não conta como passo, e Desfazer a tira.
 - `bool`, `true` e `false` só existem depois de `#include <stdbool.h>`. O `_Bool` é livre, como no C.
 - Onde o C real teria comportamento indefinido, o interpretador dá um **erro explicado** em vez de
   imitar o comportamento: `%d` com `double` no printf, `%f` com `double*` no scanf, leitura de lixo,

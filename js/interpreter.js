@@ -15,6 +15,7 @@
  *     (a condição precisa ser um booleano: mais estrito que o C)
  *   - #include de math.h, string.h, stdlib.h e stdbool.h, que liberam as suas
  *     funções e constantes (bool, true e false só existem com a stdbool.h)
+ *   - #define de constantes (#define MAX 100), em state.defines; macros com parâmetros, não
  *
  * O estado é um objeto simples: { vars: [...], nextAddr, out, in, term, libs, rng, ctl, dead,
  *   lines, code }.
@@ -812,7 +813,7 @@
 
   function createState() {
     return {
-      vars: [], nextAddr: STACK_START, heapAddr: HEAP_START, reallocs: 0, out: '', in: '', term: [], libs: [], rng: null, ctl: [], dead: [], lines: 0, code: [],
+      vars: [], nextAddr: STACK_START, heapAddr: HEAP_START, reallocs: 0, defines: {}, out: '', in: '', term: [], libs: [], rng: null, ctl: [], dead: [], lines: 0, code: [],
       funcs: {}, pending: null, defs: [], order: [], stack: [], calls: [], exit: null, clock: 0,
       // as structs definidas (chave -> definição) e a que está sendo definida, que não mudam: cada linha faz cópias
       types: {}, structDef: null,
@@ -831,6 +832,7 @@
       nextAddr: s.nextAddr,
       heapAddr: s.heapAddr,
       reallocs: s.reallocs || 0,
+      defines: s.defines || {}, // não muda: um #define novo faz uma cópia
       out: s.out,
       in: s.in,
       term: [...s.term],
@@ -1127,6 +1129,7 @@
     const taken = new Set();
     const params = n.args.map((a, i) => {
       let name = a.k === 'var' ? a.name : a.k === 'unary' && a.op === '&' && a.e.k === 'var' ? `p${a.e.name}` : null;
+      if (name && Object.hasOwn(ex.s.defines, name)) name = null; // f(MAX): o parâmetro não pode se chamar MAX
       for (let k = 0; !name || taken.has(name); k++) name = 'abcdefgh'[k % 8] + (k >= 8 ? Math.floor(k / 8) : '');
       taken.add(name);
       // um array chega como ponteiro: a sugestão é int *v, e não int v[] (que também é aceito)
@@ -1649,6 +1652,8 @@
       }
       if (n.k === 'call') return n.user && this.s.funcs[n.name] ? this.s.funcs[n.name].ret : null;
       if (n.k === 'var') {
+        const def = this.define(n.name);
+        if (def) return def.t;
         const all = [...this.scope(), ...(this.s.exit && !this.fn ? this.s.exit.names : []),
           ...this.s.ctl.slice(this.ctlFrom).flatMap((f) => f.names || [])];
         const v = all.findLast((v) => v.name === n.name);
@@ -1697,6 +1702,7 @@
         const top = this.top();
         const names = top ? top.names : this.s.exit.names;
         for (const d of n.decls) {
+          this.notDefine(d.name, d.pos);
           if (names.some((v) => v.name === d.name) || (!top && this.s.vars.some((v) => v.name === d.name))) throw new CError(`a variável '${d.name}' já foi declarada`, d.pos);
           this.checkNames(d.arrayLen);
           names.push({ name: d.name, type: d.type, isArray: d.isArray });
@@ -1705,13 +1711,24 @@
       } else if (n.k === 'var') {
         const skipped = [...this.s.ctl.slice(this.ctlFrom).flatMap((f) => f.names || []), ...(this.s.exit && !this.fn ? this.s.exit.names : [])]
           .some((v) => v.name === n.name);
-        if (skipped || n.name === 'NULL' || this.scope().some((v) => v.name === n.name)) return;
+        if (skipped || n.name === 'NULL' || this.define(n.name) || this.scope().some((v) => v.name === n.name)) return;
         const k = CONSTS[n.name];
         if (!k) this.find(n.name, n.pos); // dá o erro de variável não declarada
         else if (!this.s.libs.includes(k.lib)) throw new CError(`${n.name} é da biblioteca ${k.lib}: ${includeHint(k.lib)}`, n.pos);
       } else {
         Object.values(n).forEach((x) => this.checkNames(x));
       }
+    }
+
+    /** Uma variável nova não pode ter o nome de uma constante do #define. */
+    notDefine(name, pos) {
+      const def = this.define(name);
+      if (def) throw new CError(`'${name}' é o nome de uma constante (#define ${name} ${def.src}): escolha outro nome para a variável`, pos);
+    }
+
+    /** A constante do #define com este nome, ou undefined. */
+    define(name) {
+      return Object.hasOwn(this.s.defines, name) ? this.s.defines[name] : undefined;
     }
 
     /** As variáveis visíveis: as da função em execução (ou da main). */
@@ -1722,6 +1739,9 @@
     find(name, pos) {
       const v = this.scope().findLast((v) => v.name === name); // a do bloco mais de dentro
       if (v) return v;
+      if (this.define(name)) {
+        throw new CError(`${name} é uma constante (#define ${name} ${this.define(name).src}), e não uma variável: o valor dela não muda, e ela não tem endereço`, pos);
+      }
       // existe, mas em outra função: a main, ou quem chamou esta
       const other = this.s.vars.findLast((x) => x.name === name);
       const owner = other ? other.fn || 'main' : this.s.foreign && this.s.foreign[name];
@@ -1813,6 +1833,7 @@
     }
 
     declare(d) {
+      this.notDefine(d.name, d.pos);
       // num bloco de dentro, dá para repetir o nome de uma variável de fora
       const block = this.top();
       if (this.s.vars.slice(block ? block.from : 0).some((v) => v.name === d.name)) {
@@ -2119,6 +2140,8 @@
           throw new CError('texto entre aspas só serve para inicializar arrays de char (char nome[] = "Ana";) ou como argumento de funções como printf e strcpy', n.pos);
         case 'var': {
           if (n.name === 'NULL' && !this.scope().some((v) => v.name === 'NULL')) return { v: 0, t: INT_T };
+          const def = this.define(n.name);
+          if (def) return { v: def.v, t: def.t };
           const k = CONSTS[n.name];
           if (k && !this.scope().some((v) => v.name === n.name)) {
             if (!this.s.libs.includes(k.lib)) throw new CError(`${n.name} é da biblioteca ${k.lib}: ${includeHint(k.lib)}`, n.pos);
@@ -3198,6 +3221,10 @@
         const h = parser.parseHeader();
         if (!h) throw new CError(`escreva agora o cabeçalho da função ${need}, como ${call.hint}`, lead);
         checkHeader(h, call);
+        for (const x of h.params) {
+          const def = Object.hasOwn(state.defines, x.name) && state.defines[x.name];
+          if (def) throw new CError(`'${x.name}' é o nome de uma constante (#define ${x.name} ${def.src}): escolha outro nome para o parâmetro`, x.pos);
+        }
         // a função nova fica logo acima de quem a chamou: a main, ou a função sendo escrita
         const caller = defs.length ? defs[defs.length - 1].name : null;
         order = [...order];
@@ -3222,7 +3249,7 @@
       const foreign = {};
       for (const v of p.base.vars) foreign[v.name] = 'main';
       for (const x of defs.slice(0, -1)) for (const v of x.ctl.flatMap((fr) => fr.names || [])) foreign[v.name] = x.name;
-      const check = new Exec({ ...createState(), libs: state.libs, types: state.types, funcs, ctl: d.ctl, foreign });
+      const check = new Exec({ ...createState(), libs: state.libs, types: state.types, defines: state.defines, funcs, ctl: d.ctl, foreign });
       check.fn = name;
       wantType(found, check);
       check.visit(at);
@@ -3247,7 +3274,7 @@
 
     // a linha pendente roda de novo, desde o começo, com a função como está agora
     const base = cloneState(p.base);
-    Object.assign(base, { funcs, libs: [...state.libs] });
+    Object.assign(base, { funcs, libs: [...state.libs], defines: state.defines }); // o que foi incluído e definido depois vale
     if (!base.ctl.some((f) => f.k === 'while')) base.code = [];
     const ex = new Exec(base, input, at, p.inputs);
     const finish = () => {
@@ -3431,7 +3458,8 @@
     const col = line.indexOf('#');
     const fail = (error) => ({ ok: false, error, col });
     const trimmed = line.trim();
-    if (!/^#\s*include\b/.test(trimmed)) return fail('das linhas com #, só o #include é suportado');
+    if (/^#\s*define\b/.test(trimmed)) return define(state, line);
+    if (!/^#\s*include\b/.test(trimmed)) return fail('das linhas com #, só o #include e o #define são suportados');
     const m = /^#\s*include\s*(?:<\s*([\w./]+)\s*>|"\s*([\w./]+)\s*")\s*(?:\/\/.*)?$/.exec(trimmed);
     if (!m) return fail('escreva o #include assim: #include <math.h>');
     const lib = m[1] || m[2];
@@ -3444,6 +3472,77 @@
     next.libs.push(lib);
     next.lines++;
     return { ok: true, state: next, created: [], changed: [], printed: '', included: lib };
+  }
+
+  /** Os nomes de variáveis que o programa já declarou, em qualquer função: um #define não pode repeti-los. */
+  function declaredNames(state) {
+    const names = new Set();
+    state.vars.forEach((v) => { if (!v.parent && !v.heap) names.add(v.name); });
+    state.dead.forEach((v) => { if (!v.freed) names.add(v.name); });
+    state.ctl.forEach((f) => (f.names || []).forEach((v) => names.add(v.name)));
+    (state.exit ? state.exit.names : []).forEach((v) => names.add(v.name));
+    for (const f of Object.values(state.funcs)) {
+      f.params.forEach((p) => names.add(p.name));
+      for (const { st } of f.code) {
+        const decl = st.k === 'decl' ? st : st.k === 'for' && st.init && st.init.k === 'decl' ? st.init : null;
+        if (decl) decl.decls.forEach((d) => names.add(d.name));
+      }
+    }
+    return names;
+  }
+
+  /**
+   * #define NOME valor: só constantes, como #define MAX 100 ou #define PI2 (2 * M_PI). O valor é calculado aqui,
+   * e NOME passa a valer como ele (Exec.define). Sucesso traz defined: 'MAX'.
+   */
+  function define(state, line) {
+    const col = line.indexOf('#');
+    const fail = (error, at = col) => ({ ok: false, error, col: at });
+    const body = line.slice(col).replace(/^#\s*define\b/, '');
+    const m = /^\s*([A-Za-z_]\w*)/.exec(body);
+    if (!m) return fail('escreva o #define assim: #define MAX 100');
+    const name = m[1];
+    const rest = body.slice(m[0].length);
+    if (rest.startsWith('(')) {
+      return fail(`por enquanto, o #define só define constantes, como #define ${name} 100: macros com parâmetros, como ${name}(x), não são suportadas`);
+    }
+    const src = rest.replace(/\/\/.*$/, '').replace(/\/\*.*?\*\//g, '').trim();
+    if (!src) return fail(`falta o valor da constante: #define ${name} 100`);
+    if (KEYWORDS.has(name) || TYPE_WORDS.has(name) || name === 'main' || name === 'NULL') return fail(`'${name}' é uma palavra reservada e não pode ser o nome de uma constante`);
+    if (Object.hasOwn(state.defines, name)) return fail(`a constante ${name} já foi definida (#define ${name} ${state.defines[name].src})`);
+    if (name in CONSTS) return fail(`${name} já é uma constante da biblioteca ${CONSTS[name].lib}`);
+    if (Object.hasOwn(state.types, name)) return fail(`'${name}' já é o nome de um tipo`);
+    if (Object.hasOwn(state.funcs, name) || FUNC_LIB[name]) return fail(`'${name}' já é o nome de uma função`);
+    if (declaredNames(state).has(name)) return fail(`já existe uma variável chamada '${name}': a constante precisa de outro nome`);
+    // o valor: números, caracteres, outras constantes e contas entre eles
+    const at = line.length - line.trimStart().length + line.trimStart().indexOf(src);
+    let e;
+    try {
+      const p = new Parser(src, state.libs, state.types);
+      e = p.parseExpr();
+      if (p.peek().k !== 'eof') throw new CError(`o valor de ${name} precisa ser uma constante, como 100 ou (2 * MAX)`, p.peek().pos);
+      const check = (n) => {
+        if (!n || typeof n !== 'object') return;
+        if (n.k === 'var') {
+          if (Object.hasOwn(state.defines, n.name) || (n.name in CONSTS)) return;
+          throw new CError(`o valor de ${name} precisa ser uma constante: '${n.name}' não é uma constante definida antes`, n.pos);
+        }
+        if (!['num', 'bin', 'unary', 'cast'].includes(n.k) || (n.k === 'unary' && '*&'.includes(n.op))) {
+          throw new CError(`o valor de ${name} precisa ser uma constante, como 100 ou (2 * MAX): só números, caracteres, outras constantes e contas`, n.pos);
+        }
+        [n.l, n.r, n.e].forEach(check);
+      };
+      check(e);
+      const r = new Exec(state).eval(e);
+      if (isPtr(r.t)) throw new CError(`o valor de ${name} precisa ser um número`, 0);
+      const next = cloneState(state);
+      next.defines = { ...state.defines, [name]: { v: r.v, t: r.t, src } };
+      next.lines++;
+      return { ok: true, state: next, created: [], changed: [], printed: '', defined: name };
+    } catch (err) {
+      if (err instanceof CError) return fail(err.message, at + (err.col || 0));
+      throw err;
+    }
   }
 
   const CHAR_NAMES = { 0: '\\0', 7: '\\a', 8: '\\b', 9: '\\t', 10: '\\n', 11: '\\v', 12: '\\f', 13: '\\r', 39: "\\'", 92: '\\\\' };
