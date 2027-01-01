@@ -23,6 +23,7 @@ Abra https://reiracofage.github.io/evair/ ou, com uma cópia do projeto, o `inde
 - **Arraste a divisa** entre o código e a memória para dar mais espaço a um deles; duplo clique volta ao padrão
 - com a entrada vazia, **→** preenche a entrada com a sugestão apagada que aparece nela, como o cabeçalho de uma função nova (de "} fecha o bloco", só o `}`)
 - **Arraste** as caixas da memória com o mouse para reorganizar o desenho; as setas dos ponteiros acompanham. **Reposicionar** volta ao arranjo automático
+- O **zoom** da memória, ao lado de Reposicionar, vai de 25% a 200%, nos dois modos. Com o mouse sobre a memória, Ctrl + roda do mouse também muda o zoom, um nível por vez, mantendo parado o ponto sob o mouse. Ele não vai para o arquivo salvo: a página e os arquivos abertos começam sempre em 100%
 
 ## O que já funciona
 

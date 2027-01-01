@@ -80,6 +80,16 @@
         <h2 id="mem-title">Memória</h2>
         <div class="actions">
           <button type="button" id="arrange" title="Desfaz os arrastes e volta ao arranjo automático">Reposicionar</button>
+          <select id="zoom" title="Zoom (Ctrl+scroll)" aria-label="Zoom da memória">
+            <option value="0.25">25%</option>
+            <option value="0.5">50%</option>
+            <option value="0.75">75%</option>
+            <option value="1" selected>100%</option>
+            <option value="1.25">125%</option>
+            <option value="1.5">150%</option>
+            <option value="1.75">175%</option>
+            <option value="2">200%</option>
+          </select>
           <button type="button" class="mode" id="blocks" role="switch" aria-checked="false"
                   aria-label="Modo Blocos" aria-keyshortcuts="Control+B"
                   title="Modo Pilha: clique para o Modo Blocos (Ctrl+B)">

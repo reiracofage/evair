@@ -16,6 +16,7 @@
     cells: $('#cells'),
     arrows: $('#arrows'),
     arrange: $('#arrange'),
+    zoom: $('#zoom'),
     io: $('#io'),
     ioJoint: $('#io-joint'),
     ioSplit: $('#io-split'),
@@ -63,6 +64,7 @@
   // line: a linha do scanf, que num while pode ser anterior a at }
   let redo = null;
   let split = false; // entrada e saída em painéis separados?
+  let zoom = 1; // o zoom da memória, de 0.25 a 2; não vai para o arquivo, e volta a 100% ao abrir um
   // Com o erro de recursão sem fim na tela: a memória do momento do erro, com as chamadas abertas.
   // Ela aparece só enquanto o erro está na tela.
   let deep = null;
@@ -1349,22 +1351,33 @@
   }
 
   /** Setas dos ponteiros até a célula para onde apontam. */
+  /**
+   * O retângulo de um elemento da memória, nas medidas de dentro do zoom: getBoundingClientRect dá o tamanho
+   * na tela, já com o zoom, e o desenho das setas (também dentro do zoom) precisa do tamanho sem ele.
+   */
+  function rect(node) {
+    const r = node.getBoundingClientRect();
+    return { left: r.left / zoom, right: r.right / zoom, top: r.top / zoom, bottom: r.bottom / zoom, width: r.width / zoom, height: r.height / zoom };
+  }
+
   function drawArrows() {
     const inner = els.inner;
     const svg = els.arrows;
-    const base = inner.getBoundingClientRect();
+    const base = rect(inner);
 
-    let out = '<defs><marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>'
-      + '<marker id="head-sm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>';
+    // o tamanho das pontas em unidades do desenho (userSpaceOnUse), e não na largura da linha: assim o zoom da
+    // memória as aumenta uma vez só, junto com o resto (pela largura da linha, o Firefox as aumentaria duas vezes)
+    let out = '<defs><marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>'
+      + '<marker id="head-sm" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="6.25" markerHeight="6.25" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>';
     inner.querySelectorAll('.cell.is-pointer').forEach((src) => {
       // um ponteiro para struct aponta para a caixa dela; os outros, para uma célula
       const dst = (src.dataset.stype && inner.querySelector(`.is-struct:not(.is-array)[data-addr="${src.dataset.target}"][data-stype="${src.dataset.stype}"]`))
         || inner.querySelector(`.cell[data-addr="${src.dataset.target}"]`);
       if (!dst) return;
-      const a = src.getBoundingClientRect();
-      const b = dst.getBoundingClientRect();
-      const av = src.closest('.var').getBoundingClientRect();
-      const bv = dst.closest('.var').getBoundingClientRect();
+      const a = rect(src);
+      const b = rect(dst);
+      const av = rect(src.closest('.var'));
+      const bv = rect(dst.closest('.var'));
       // um ponteiro para um bloco liberado ficou pendurado: a seta fica tracejada
       // de fora do heap para dentro dele: uma seta mais fina e tracejada, para não pesar no desenho
       const toHeap = !src.closest('.frame.heap') && dst.closest('.frame.heap');
@@ -1405,7 +1418,7 @@
     // a seta sobe; na caixa de um parâmetro, no título, não há espaço para ela
     inner.querySelectorAll('.cell.is-null').forEach((src) => {
       if (src.closest('.is-param')) return;
-      const a = src.getBoundingClientRect();
+      const a = rect(src);
       const up = src.nextElementSibling && src.nextElementSibling.classList.contains('cell');
       const L = 26;
       let sx, sy, ex, ey, tx, ty, anchor;
@@ -1440,14 +1453,14 @@
     if (dv.contains(srcVar) || srcVar.contains(dv)) return null;
     // a caixa que se vê: a moldura da struct, ou a célula
     const body = dst.classList.contains('is-struct') ? dst.querySelector(':scope > .struct-body') : null;
-    const t = (body || dst).getBoundingClientRect();
-    const dvr = dv.getBoundingClientRect();
+    const t = rect(body || dst);
+    const dvr = rect(dv);
     const ax = a.left + a.width / 2;
     const ay = a.top + a.height / 2;
     const tx = t.left + t.width / 2;
     const ty = t.top + t.height / 2;
     // numa fileira de células, só a primeira tem o lado esquerdo livre
-    const row = body ? [] : [...dst.parentElement.querySelectorAll(':scope > .cell')].map((c) => c.getBoundingClientRect());
+    const row = body ? [] : [...dst.parentElement.querySelectorAll(':scope > .cell')].map((c) => rect(c));
     if (row.some((r) => r.right <= t.left + 1) || a.right + 12 >= t.left) return null;
     const dist = (x, y) => Math.hypot(x - ax, y - ay);
     if (dist(t.left, ty) >= Math.min(dist(tx, dvr.top), dist(tx, dvr.bottom))) return null;
@@ -1461,7 +1474,7 @@
     for (const box of els.inner.querySelectorAll('.var')) {
       if (box.classList.contains('is-field') || box.contains(srcVar) || box.contains(dv)
         || srcVar.contains(box) || dv.contains(box)) continue;
-      const r = box.getBoundingClientRect();
+      const r = rect(box);
       if (r.right > x0 && r.left < x1 && r.bottom > y0 && r.top < y1) return null;
     }
 
@@ -1551,8 +1564,9 @@
 
   els.cells.addEventListener('pointermove', (e) => {
     if (!drag) return;
-    drag.pos.x = Math.max(0, drag.x0 + e.clientX - drag.startX);
-    drag.pos.y = Math.max(0, drag.y0 + e.clientY - drag.startY);
+    // o mouse anda na tela; a caixa, dentro do zoom
+    drag.pos.x = Math.max(0, drag.x0 + (e.clientX - drag.startX) / zoom);
+    drag.pos.y = Math.max(0, drag.y0 + (e.clientY - drag.startY) / zoom);
     applyPositions();
     drawArrows();
   });
@@ -1642,6 +1656,46 @@
   els.undo.addEventListener('click', undo);
   els.clear.addEventListener('click', clearAll);
   els.arrange.addEventListener('click', arrange);
+
+  /** Aplica o zoom na memória: tudo dentro dela (caixas, textos, setas) muda de tamanho junto. */
+  function setZoom(z) {
+    zoom = z;
+    els.zoom.value = String(z);
+    els.inner.style.zoom = z === 1 ? '' : String(z);
+    drawArrows();
+  }
+  els.zoom.addEventListener('change', () => setZoom(Number(els.zoom.value)));
+
+  /*
+   * Ctrl + roda do mouse sobre a memória: um nível do zoom por vez, com o ponto sob o mouse parado no lugar. Fora da
+   * memória, Ctrl + roda continua sendo o zoom da página. O movimento é somado, para a pinça do touchpad (que chega
+   * como Ctrl + roda, em passos pequenos) não pular vários níveis de uma vez.
+   */
+  const ZOOMS = [...els.zoom.options].map((o) => Number(o.value));
+  let wheelSum = 0;
+  let wheelAt = 0;
+  els.memory.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    const now = Date.now();
+    if (now - wheelAt > 250) wheelSum = 0; // uma pausa começa um movimento novo
+    wheelAt = now;
+    wheelSum += e.deltaMode === 0 ? e.deltaY : Math.sign(e.deltaY) * 50; // em linhas ou páginas: um nível por evento
+    if (Math.abs(wheelSum) < 40) return;
+    const dir = wheelSum < 0 ? 1 : -1; // rolar para cima aproxima
+    wheelSum = 0;
+    const i = ZOOMS.indexOf(zoom) + dir;
+    if (i < 0 || i >= ZOOMS.length) return;
+    const box = els.memory.getBoundingClientRect();
+    const mx = e.clientX - box.left;
+    const my = e.clientY - box.top;
+    const x = (els.memory.scrollLeft + mx) / zoom;
+    const y = (els.memory.scrollTop + my) / zoom;
+    setZoom(ZOOMS[i]);
+    els.memory.scrollLeft = x * zoom - mx;
+    els.memory.scrollTop = y * zoom - my;
+  }, { passive: false });
+  setZoom(1); // o navegador pode lembrar a opção do select ao recarregar: a página sempre começa em 100%
   els.blocks.addEventListener('click', toggleBlocks);
   els.ioToggle.addEventListener('click', toggleSplit);
 
@@ -1769,6 +1823,7 @@
       els.input.value = typeof data.digitando === 'string' ? data.digitando : '';
     }
     split = !!data.separado;
+    setZoom(1); // o zoom não vai no arquivo
     if ((data.modo === 'blocos') !== blocks) toggleBlocks();
     // o passo da linha do tempo; um que não existe mais vira o fim
     const all = steps();

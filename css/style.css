@@ -222,6 +222,20 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .actions .step svg { width: 10px; height: 10px; fill: currentColor; }
 
 .actions button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+
+/* o zoom da memória, com a cara dos botões */
+.actions select {
+  background: var(--panel);
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.actions select:hover { border-color: var(--accent); color: var(--accent); }
+.actions select option { background: var(--panel); color: var(--text); }
 .actions button:disabled { opacity: 0.4; cursor: default; }
 
 /* ------------------------------------------------------------ código */

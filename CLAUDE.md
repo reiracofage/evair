@@ -272,6 +272,12 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   usa o mesmo `rerun()`. Não vale para variáveis, expressões, `+=` nem `NULL`, e o valor novo também
   precisa ser uma constante (`CMem.isConstant`). `runLine` diz onde elas estão em `consts`.
   A animação da variável nascendo só toca em linhas novas, nunca ao navegar.
+- Ao lado de "Reposicionar", o select `#zoom` (25% a 200%, padrão 100%) aplica `zoom` do CSS em `#mem-inner`, nos dois
+  modos. Ctrl + roda do mouse sobre `#memory` muda um nível (`ZOOMS`), com o ponto sob o mouse parado; o movimento é
+  somado (`wheelSum`), para a pinça do touchpad não pular níveis. Fora da memória, é o zoom da página. O zoom (`zoom` no app.js) não vai para o arquivo, e volta a 100% ao abrir a página ou um arquivo (`setZoom(1)`).
+  Dentro do zoom, as medidas são outras: `getBoundingClientRect` dá o tamanho na tela, então as setas usam `rect()`, que
+  divide pelo zoom, e o arraste divide o movimento do mouse. As pontas das setas têm `markerUnits="userSpaceOnUse"`,
+  porque, pela largura da linha, o Firefox aplicaria o zoom duas vezes nelas.
 - O botão "Separar" (atalho Ctrl+I, só com o painel na tela) troca o painel único (padrão) por dois: "Entrada" à esquerda (40%) e "Saída" à
   direita (60%), juntos no mesmo espaço do único. Para isso, o único continua no lugar, invisível,
   e os dois ficam por cima dele.
