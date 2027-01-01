@@ -82,7 +82,7 @@
   };
   const STRING_FUNCS = ['strlen', 'strcpy', 'strncpy', 'strcat', 'strncat', 'strcmp', 'strncmp', 'strchr',
     'strrchr', 'strstr', 'memset', 'memcpy'];
-  const STDLIB_FUNCS = ['abs', 'labs', 'atoi', 'atol', 'atof', 'rand', 'srand', 'malloc', 'calloc', 'free'];
+  const STDLIB_FUNCS = ['abs', 'labs', 'atoi', 'atol', 'atof', 'rand', 'srand', 'malloc', 'calloc', 'realloc', 'free'];
 
   /** Função -> biblioteca onde ela está. */
   const FUNC_LIB = {};
@@ -90,7 +90,7 @@
   for (const f of [...Object.keys(MATH1), ...Object.keys(MATH2)]) FUNC_LIB[f] = 'math.h';
   for (const f of STRING_FUNCS) FUNC_LIB[f] = 'string.h';
   for (const f of STDLIB_FUNCS) FUNC_LIB[f] = 'stdlib.h';
-  const NOT_YET = new Set(['realloc', 'exit', 'qsort', 'gets', 'fgets', 'getchar']);
+  const NOT_YET = new Set(['exit', 'qsort', 'gets', 'fgets', 'getchar']);
 
   /** Lançado quando o scanf precisa de mais entrada do que a já digitada. */
   class NeedInput {}
@@ -798,7 +798,7 @@
 
   const STACK_START = 0x1000;
   /*
-   * O heap: os blocos do malloc e do calloc começam em HEAP_START, longe da pilha. Um bloco é uma variável
+   * O heap: os blocos do malloc, do calloc e do realloc começam em HEAP_START, longe da pilha. Um bloco é uma variável
    * como as outras em vars, com heap: true (também nos campos de uma struct), e o nome é o endereço dele
    * (0x8000), que nunca se confunde com o de uma variável. Ele não pertence a nenhuma função nem bloco: não
    * some quando eles terminam (veja dropFrom). O free marca o bloco com freed: true, e ele fica em vars,
@@ -812,7 +812,7 @@
 
   function createState() {
     return {
-      vars: [], nextAddr: STACK_START, heapAddr: HEAP_START, out: '', in: '', term: [], libs: [], rng: null, ctl: [], dead: [], lines: 0, code: [],
+      vars: [], nextAddr: STACK_START, heapAddr: HEAP_START, reallocs: 0, out: '', in: '', term: [], libs: [], rng: null, ctl: [], dead: [], lines: 0, code: [],
       funcs: {}, pending: null, defs: [], order: [], stack: [], calls: [], exit: null, clock: 0,
       // as structs definidas (chave -> definição) e a que está sendo definida, que não mudam: cada linha faz cópias
       types: {}, structDef: null,
@@ -830,6 +830,7 @@
       vars: s.vars.map((v) => ({ ...v, type: { ...v.type }, values: [...v.values] })),
       nextAddr: s.nextAddr,
       heapAddr: s.heapAddr,
+      reallocs: s.reallocs || 0,
       out: s.out,
       in: s.in,
       term: [...s.term],
@@ -1804,7 +1805,7 @@
       if (stmt.k === 'decl') stmt.decls.forEach((d) => this.declare(d));
       else if (stmt.k === 'expr') {
         const e = stmt.e;
-        if (e.k === 'call' && (e.name === 'malloc' || e.name === 'calloc')) {
+        if (e.k === 'call' && ['malloc', 'calloc', 'realloc'].includes(e.name)) {
           throw new CError(`o endereço devolvido pelo ${e.name} se perde aqui: guarde-o num ponteiro, como int *p = ${e.name}(...);`, e.pos);
         }
         this.eval(e);
@@ -1916,38 +1917,41 @@
       const id = this.newId(d.name);
       const rec = { name: d.name, id, type: d.type, isArray: d.isArray, addr, values: [], struct: true, count: len, ...owner };
       this.s.vars.push(rec);
-      // os campos de uma struct, um por um; os de tipo struct têm os seus próprios campos
-      const fill = (r) => {
-        for (const f of this.s.types[r.type.struct].fields) {
-          const at = r.addr + f.offset;
-          const kid = { name: `${r.name}.${f.name}`, id: `${r.id}.${f.name}`, label: f.name, parent: r.id, type: f.type, isArray: f.isArray, addr: at, ...owner };
-          if (isStruct(f.type)) {
-            Object.assign(kid, { values: [], struct: true, count: f.len });
-            this.s.vars.push(kid);
-            if (f.isArray) elements(kid);
-            else fill(kid);
-          } else {
-            kid.values = new Array(f.len).fill(undefined);
-            this.s.vars.push(kid);
-          }
-        }
-      };
-      const elements = (arr) => {
-        const size = this.size(arr.type);
-        for (let i = 0; i < arr.count; i++) {
-          const el = { name: `${arr.name}[${i}]`, id: `${arr.id}[${i}]`, label: `[${i}]`, parent: arr.id, type: arr.type,
-            isArray: false, addr: arr.addr + i * size, values: [], struct: true, count: 1, ...owner };
-          this.s.vars.push(el);
-          fill(el);
-        }
-      };
-      if (d.isArray) elements(rec);
-      else fill(rec);
+      if (d.isArray) this.structElements(rec, owner);
+      else this.structFields(rec, owner);
       this.s.nextAddr = addr + def.size * len;
       this.checkStack(addr);
       this.created.add(id);
       if (d.init) this.initStruct(rec, d.init, d.pos);
       return rec;
+    }
+
+    /** Os campos da struct r, um por um; os de tipo struct têm os seus próprios campos. owner: fn e call. */
+    structFields(r, owner) {
+      for (const f of this.s.types[r.type.struct].fields) {
+        const at = r.addr + f.offset;
+        const kid = { name: `${r.name}.${f.name}`, id: `${r.id}.${f.name}`, label: f.name, parent: r.id, type: f.type, isArray: f.isArray, addr: at, ...owner };
+        if (isStruct(f.type)) {
+          Object.assign(kid, { values: [], struct: true, count: f.len });
+          this.s.vars.push(kid);
+          if (f.isArray) this.structElements(kid, owner);
+          else this.structFields(kid, owner);
+        } else {
+          kid.values = new Array(f.len).fill(undefined);
+          this.s.vars.push(kid);
+        }
+      }
+    }
+
+    /** Os elementos do array de structs arr, a partir do elemento first (o realloc aumenta um array no lugar). */
+    structElements(arr, owner, first = 0) {
+      const size = this.size(arr.type);
+      for (let i = first; i < arr.count; i++) {
+        const el = { name: `${arr.name}[${i}]`, id: `${arr.id}[${i}]`, label: `[${i}]`, parent: arr.id, type: arr.type,
+          isArray: false, addr: arr.addr + i * size, values: [], struct: true, count: 1, ...owner };
+        this.s.vars.push(el);
+        this.structFields(el, owner);
+      }
     }
 
     /** Inicializa uma struct, ou um array delas, com { ... } ou com outra struct. */
@@ -2373,6 +2377,17 @@
           if (count <= 0 || size <= 0) throw new CError(`calloc(${count}, ${size}) não pede memória nenhuma: use calloc(n, sizeof(int))`, n.pos);
           return { v: 0, t: VOIDP_T, alloc: { fn: 'calloc', bytes: count * size, zero: true } };
         }
+        case 'realloc': {
+          // realloc(p, bytes): um bloco novo, com o que cabe do antigo, que é liberado quando o novo nasce
+          this.arity(n, 2);
+          const p = this.eval(n.args[0]);
+          if (p.alloc) throw new CError(`guarde o endereço do ${p.alloc.fn} num ponteiro antes de passá-lo ao realloc`, n.args[0].pos);
+          if (!isPtr(p.t)) throw new CError(`o realloc recebe primeiro um ponteiro com o endereço devolvido pelo malloc, mas recebeu ${typeName(p.t)}`, n.args[0].pos);
+          const bytes = this.intArg(n, 1, 'o número de bytes');
+          if (bytes <= 0) throw new CError(`realloc(p, ${bytes}) não pede memória nenhuma: para devolver o bloco, use free(p)`, n.args[1].pos);
+          if (p.v === 0) return { v: 0, t: VOIDP_T, alloc: { fn: 'realloc', bytes } }; // realloc(NULL, n) é um malloc(n)
+          return { v: 0, t: VOIDP_T, alloc: { fn: 'realloc', bytes, old: this.heapBlock(p.v, 'realloc', n.args[0].pos) } };
+        }
         case 'free':
           this.arity(n, 1);
           this.free(n.args[0]);
@@ -2402,12 +2417,29 @@
       const t = pointee(target);
       const es = this.size(t);
       const tn = typeName(t);
-      const hint = alloc.fn === 'calloc' ? `calloc(n, sizeof(${tn}))` : es === 1 ? `malloc(n)` : `malloc(n * sizeof(${tn}))`;
+      const hint = alloc.fn === 'calloc' ? `calloc(n, sizeof(${tn}))`
+        : alloc.fn === 'realloc' ? (es === 1 ? 'realloc(p, n)' : `realloc(p, n * sizeof(${tn}))`)
+        : es === 1 ? 'malloc(n)' : `malloc(n * sizeof(${tn}))`;
+      const { old } = alloc;
+      if (old && (old.freed || !sameType(old.type, t))) {
+        // o bloco foi liberado (ou mudou) entre o realloc e a atribuição: só acontece em expressões estranhas
+        if (old.freed) throw new CError(`o bloco em ${hex(old.addr)} já foi liberado`, pos);
+        throw new CError(`o bloco em ${hex(old.addr)} guarda ${typeName(old.type)}, mas ${what} é ${typeName(target)}: o realloc não muda o tipo do que está no bloco`, pos);
+      }
       if (alloc.bytes % es) {
         throw new CError(`o ${alloc.fn} pediu ${alloc.bytes} bytes, que não dão um número inteiro de ${tn} (${es} bytes cada): use ${hint}`, pos);
       }
       const len = alloc.bytes / es;
       if (len > MAX_ARRAY) throw new CError(`peça blocos de até ${MAX_ARRAY} ${tn}, para caber na tela (este teria ${len})`, pos);
+      if (old) {
+        // o realloc fica no mesmo lugar para diminuir; para aumentar (ou manter), só se houver espaço logo depois do
+        // bloco, e aí com 70% de chance: com 30%, o bloco muda de lugar, como pode acontecer no C
+        const n = old.struct ? old.count : old.values.length;
+        if (len < n) return this.shrink(old, len);
+        // (uma struct sozinha que vira um array delas muda de forma: vai sempre para um bloco novo)
+        const room = old.addr + this.bytesOf(old) === this.s.heapAddr && !(old.struct && !old.isArray);
+        if (room && !reallocMoves(this.s.reallocs++)) return this.grow(old, len);
+      }
       const align = alignOf(t, this.s);
       const addr = Math.ceil(this.s.heapAddr / align) * align;
       // o bloco é declarado como uma variável, mas no heap: fora de qualquer função, com o endereço por nome
@@ -2425,11 +2457,67 @@
       }
       for (const x of this.s.vars.slice(from)) x.heap = true;
       v.by = alloc.fn;
+      const cells = (b) => (b.struct ? leavesOf(this.s, b) : b.values.map((_, idx) => ({ v: b, idx })));
       if (alloc.zero) {
         // o calloc zera a memória
-        for (const c of v.struct ? leavesOf(this.s, v) : v.values.map((_, idx) => ({ v, idx }))) c.v.values[c.idx] = convert(0, c.v.type);
+        for (const c of cells(v)) c.v.values[c.idx] = convert(0, c.v.type);
+      }
+      if (old) {
+        // o realloc copia o que cabe do bloco antigo (o resto do novo é lixo, como no C) e libera o antigo
+        const from = cells(old);
+        cells(v).forEach((c, k) => {
+          if (k >= from.length) return;
+          c.v.values[c.idx] = from[k].v.values[from[k].idx];
+          if (from[k].v.fromArray) markArray(c.v, c.idx, from[k].v.fromArray[from[k].idx]);
+        });
+        this.release(old);
       }
       return addr;
+    }
+
+    /**
+     * O realloc para um tamanho menor: o bloco só diminui, no mesmo lugar, e o fim dele é liberado (vai para
+     * dead, e um ponteiro que apontava para lá fica pendurado). Devolve o endereço, que é o mesmo.
+     */
+    shrink(block, len) {
+      const before = this.bytesOf(block);
+      if (block.struct) {
+        // Um array de structs: os elementos que sobram se soltam dele, liberados e com outro id (o antigo pode
+        // voltar num realloc maior). Eles não saem de vars, porque tirá-los mudaria as posições que os quadros
+        // e os blocos guardam (frameFrom, from); soltos, nenhuma lista e nenhum acesso os alcança.
+        const tag = `~${this.s.dead.length}`;
+        const detach = (v, parent) => {
+          const kids = kidsOf(this.s, v);
+          Object.assign(v, { id: v.id + tag, parent, freed: true });
+          kids.forEach((k) => detach(k, v.id));
+        };
+        kidsOf(this.s, block).slice(len).forEach((el) => detach(el, `~${block.id}`));
+        block.count = len;
+      } else {
+        block.values.length = len;
+      }
+      this.s.dead.push({ name: block.name, addr: block.addr + this.bytesOf(block), end: block.addr + before, freed: true });
+      this.changed.add(block.id);
+      return block.addr;
+    }
+
+    /** O realloc para um tamanho maior, no mesmo lugar: as posições novas são lixo, como no C. */
+    grow(block, len) {
+      if (block.struct) {
+        const first = block.count;
+        const from = this.s.vars.length;
+        block.count = len;
+        this.structElements(block, {}, first);
+        for (const x of this.s.vars.slice(from)) x.heap = true;
+      } else {
+        const first = block.values.length;
+        block.values.length = len;
+        block.values.fill(undefined, first);
+      }
+      block.isArray = block.isArray || len > 1;
+      this.s.heapAddr = block.addr + this.bytesOf(block);
+      this.changed.add(block.id);
+      return block.addr;
     }
 
     /** free(p): o bloco para onde p aponta deixa de existir. free(NULL) não faz nada, como no C. */
@@ -2438,19 +2526,32 @@
       if (r.alloc) throw new CError(`free(${r.alloc.fn}(...)) devolveria a memória logo depois de pedi-la: guarde o endereço num ponteiro`, a.pos);
       if (!isPtr(r.t)) throw new CError(`free recebe um ponteiro com o endereço devolvido pelo malloc, mas recebeu ${typeName(r.t)}`, a.pos);
       if (r.v === 0) return;
-      const block = this.s.vars.find((v) => v.heap && !v.parent && r.v >= v.addr && r.v < v.addr + this.bytesOf(v));
+      this.release(this.heapBlock(r.v, 'free', a.pos));
+    }
+
+    /** O bloco do heap que começa em addr, para o free ou o realloc (fn); ou o erro explicado. */
+    heapBlock(addr, fn, pos) {
+      const block = this.s.vars.find((v) => v.heap && !v.parent && addr >= v.addr && addr < v.addr + this.bytesOf(v));
       if (!block) {
-        const c = cellAt(this.s, r.v);
-        const dead = !c && this.s.dead.find((v) => r.v >= v.addr && r.v < v.end);
+        const c = cellAt(this.s, addr);
+        const dead = !c && this.s.dead.find((v) => addr >= v.addr && addr < v.end);
         const whose = c ? `é de ${cellName(c)}, uma variável comum` : dead ? `era de '${dead.name}', uma variável comum` : 'não pertence a nenhuma variável';
-        throw new CError(`free só libera memória pedida com malloc ou calloc, e ${hex(r.v)} ${whose}: ela some sozinha quando o bloco ou a função dela termina`, a.pos);
+        const what = fn === 'free' ? 'free só libera' : 'realloc só muda o tamanho da';
+        throw new CError(`${what} memória pedida com malloc, calloc ou realloc, e ${hex(addr)} ${whose}: ela some sozinha quando o bloco ou a função dela termina`, pos);
       }
       if (block.freed) {
-        throw new CError(`o bloco em ${hex(block.addr)} já foi liberado: chamar free duas vezes para o mesmo bloco é um erro (double free)`, a.pos);
+        throw new CError(fn === 'free'
+          ? `o bloco em ${hex(block.addr)} já foi liberado: chamar free duas vezes para o mesmo bloco é um erro (double free)`
+          : `o bloco em ${hex(block.addr)} já foi liberado: o realloc precisa de um bloco que ainda existe`, pos);
       }
-      if (block.addr !== r.v) {
-        throw new CError(`free precisa do endereço do começo do bloco (${hex(block.addr)}), e não de um ponto no meio dele (${hex(r.v)})`, a.pos);
+      if (block.addr !== addr) {
+        throw new CError(`${fn} precisa do endereço do começo do bloco (${hex(block.addr)}), e não de um ponto no meio dele (${hex(addr)})`, pos);
       }
+      return block;
+    }
+
+    /** O bloco deixa de existir: fica em vars, para a tela, marcado como liberado. */
+    release(block) {
       const mark = (v) => {
         v.freed = true;
         kidsOf(this.s, v).forEach(mark);
@@ -2942,6 +3043,22 @@
   // ---------------------------------------------------------------- rand
 
   // O mesmo algoritmo do rand() da glibc: srand(1); rand() dá 1804289383, como no Linux.
+  /**
+   * Se o realloc de número k (contado em state.reallocs, a partir de 0) muda o bloco de lugar. Os dois primeiros
+   * ficam no lugar e o terceiro muda, para a aula mostrar os dois casos logo; do quarto em diante, 30% das vezes.
+   * É um sorteio fixo
+   * pelo número, e não o rand(), para não mexer nos números do programa, e para desfazer e abrir um arquivo
+   * darem sempre o mesmo resultado.
+   */
+  function reallocMoves(k) {
+    if (k < 3) return k === 2;
+    let h = (k + 1) * 0x9e3779b1;
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    h = (h ^ (h >>> 16)) >>> 0;
+    return h % 100 < 30;
+  }
+
   function seedRng(seed) {
     let w = convert(seed, { base: 'int', unsigned: false, ptr: 0 });
     if (w === 0) w = 1;

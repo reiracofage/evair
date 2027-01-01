@@ -870,7 +870,6 @@
       },
       'malloc: precisa da stdlib.h, e o bloco ganha o tipo do ponteiro'() {
         fails([], 'int *p = malloc(4);', 'stdlib.h');
-        fails(['#include <stdlib.h>'], 'int *p = realloc(p, 4);', 'ainda não é suportada');
         const { state } = run(['#include <stdlib.h>', 'int *v = malloc(3 * sizeof(int));', 'v[0] = 7;', 'v[2] = v[0] + 1;', 'int *u = (int*) malloc(sizeof(int));', '*u = 5;']);
         const blocks = state.vars.filter((x) => x.heap);
         eq(blocks.length, 2);
@@ -891,6 +890,64 @@
         fails(['#include <stdlib.h>'], 'int *v = malloc(100 * sizeof(int));', 'até 20');
         const z = run(['#include <stdlib.h>', 'double *d = calloc(2, sizeof(double));']).state;
         eq(z.vars.find((x) => x.heap).values.join(), '0,0');
+      },
+      'realloc: bloco novo com o que cabe do antigo, que é liberado'() {
+        fails([], 'int *p = realloc(NULL, 4);', 'stdlib.h');
+        const pre = ['#include <stdlib.h>', 'int *v = malloc(2 * sizeof(int));', 'v[0] = 1;', 'v[1] = 2;'];
+        const { state } = run([...pre, 'v = realloc(v, 3 * sizeof(int));', 'v[2] = 3;']);
+        // o 1º realloc com espaço depois do bloco fica no lugar
+        const blocks = state.vars.filter((x) => x.heap && !x.parent);
+        eq(blocks.length, 1);
+        eq(blocks[0].addr, 0x8000);
+        eq(blocks[0].values.join(), '1,2,3');
+        eq(val(state, 'v'), 0x8000);
+        // sem espaço (outro bloco logo depois), vai para um bloco novo, e o antigo é liberado
+        const mv = run([...pre, 'int *w = malloc(sizeof(int));', 'v = realloc(v, 3 * sizeof(int));']).state;
+        const mb = mv.vars.filter((x) => x.heap && !x.parent);
+        eq(mb.map((b) => `${C.hex(b.addr)}:${b.freed ? 'x' : b.values.join()}`).join(' '), '0x8000:x 0x8008: 0x800c:1,2,');
+        eq(mb[2].by, 'realloc');
+        // diminuir: o bloco só diminui, no mesmo lugar, e o fim é liberado
+        const d = run([...pre, 'int *u = realloc(v, sizeof(int));']).state;
+        const small = d.vars.filter((x) => x.heap && !x.parent);
+        eq(small.length, 1);
+        eq(small[0].values.join(), '1');
+        eq(small[0].freed, undefined);
+        eq(val(d, 'u'), 0x8000);
+        fails([...pre, 'int *q = &v[1];', 'v = realloc(v, sizeof(int));'], 'int k = *q;', 'liberado com free');
+        fails([...pre, 'v = realloc(v, sizeof(int));'], 'v[1] = 3;', 'fora dos limites');
+        fails(pre, 'realloc(v, 4);', 'se perde');
+        const sp = run(['#include <stdlib.h>', 'typedef struct { int x; int y; } P;', 'P *a = calloc(3, sizeof(P));', 'a[2].x = 7;',
+          'a = realloc(a, 2 * sizeof(P));', 'a[1].y = 1;']).state;
+        eq(sp.vars.filter((x) => x.heap && !x.freed).length, 1 + 2 + 4); // o array, 2 elementos e os campos deles
+        eq(sp.vars.filter((x) => x.heap && !x.freed && x.parent === '0x8000').length, 2); // o 3º se soltou, liberado
+        eq(val(sp, '0x8000[1].y'), 1);
+        // o ponteiro antigo fica pendurado
+        fails([...pre, 'int *w = malloc(sizeof(int));', 'int *u = realloc(v, 3 * sizeof(int));'], 'int k = v[0];', 'liberado com free');
+        // realloc(NULL, n) é um malloc(n)
+        const m = run(['#include <stdlib.h>', 'int *p = NULL;', 'p = realloc(p, 2 * sizeof(int));']).state;
+        eq(m.vars.filter((x) => x.heap).length, 1);
+        // structs: os campos vêm junto
+        const st = run(['#include <stdlib.h>', 'typedef struct { int x; int y; } P;', 'P *a = malloc(sizeof(P));', 'a->x = 4;', 'a->y = 5;',
+          'a = realloc(a, 2 * sizeof(P));', 'int s = a[0].x + a[0].y;']).state;
+        eq(val(st, 's'), 9);
+        // aumentar, com espaço logo depois: o 1º e o 2º ficam no lugar, o 3º muda; depois, 70% ficam, por um sorteio fixo
+        const g = run([...pre, 'v = realloc(v, 3 * sizeof(int));', 'v = realloc(v, 4 * sizeof(int));', 'v[3] = 4;', 'v = realloc(v, 5 * sizeof(int));']).state;
+        const gb = g.vars.filter((x) => x.heap && !x.parent);
+        eq(gb.map((b) => `${C.hex(b.addr)}:${b.freed ? 'x' : b.values.length}`).join(), '0x8000:x,0x8010:5');
+        eq(gb[1].values.join(), '1,2,,4,');
+        eq(val(g, 'v'), 0x8010);
+        eq(g.heapAddr, 0x8024);
+        // sem espaço logo depois (outro bloco ali), muda sempre de lugar, e o sorteio não conta
+        const ns = run([...pre, 'int *w = malloc(sizeof(int));', 'v = realloc(v, 3 * sizeof(int));', 'int *z = malloc(sizeof(int));', 'z = realloc(z, 2 * sizeof(int));']).state;
+        eq(val(ns, 'v'), 0x800c);
+        eq(val(ns, 'z'), 0x8018); // z tinha espaço: o 1º realloc contado foi o dele, que fica no lugar
+        fails(pre, 'realloc(v, 8);', 'se perde');
+        fails(pre, 'int *u = realloc(v, 0);', 'free(p)');
+        fails(pre, 'int *u = realloc(v + 1, 8);', 'começo do bloco');
+        fails([...pre, 'int x = 1;'], 'int *u = realloc(&x, 8);', 'malloc, calloc ou realloc');
+        fails([...pre, 'free(v);'], 'int *u = realloc(v, 8);', 'já foi liberado');
+        fails(pre, 'double *u = realloc(v, 16);', 'não muda o tipo');
+        fails(pre, 'int *u = realloc(v, 7);', 'realloc(p, n * sizeof(int))');
       },
       'função nova: o cabeçalho sugerido devolve o tipo de quem recebe o valor'() {
         const pre = ['#include <stdlib.h>', 'typedef struct No { int valor; struct No *prox; } No;', 'int v[4] = {1, 2, 3, 4};'];
@@ -938,7 +995,7 @@
         fails([...pre, 'free(p);'], 'int k = *p;', 'liberado com free');
         fails([...pre, 'free(p);'], 'free(p);', 'double free');
         fails(pre, 'free(p + 1);', 'começo do bloco');
-        fails(pre, 'free(&x);', 'malloc ou calloc');
+        fails(pre, 'free(&x);', 'malloc, calloc ou realloc');
         fails(pre, 'free(x);', 'recebe um ponteiro');
         run([...pre, 'p = NULL;', 'free(p);']);
       },

@@ -188,7 +188,7 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   - Na tela, as listas de variáveis pulam os campos (`!v.parent`), e `varBox` desenha a struct com os campos
     dentro (`structBox`, `is-field`). Arrastar um campo arrasta a struct. A seta de um ponteiro para struct vai
     até a moldura (`data-stype`).
-- Heap: `malloc(bytes)` e `calloc(n, tam)` (só com a stdlib.h; `realloc` ainda não existe) devolvem `{ t: void*, alloc }`,
+- Heap: `malloc(bytes)`, `calloc(n, tam)` e `realloc(p, bytes)` (só com a stdlib.h) devolvem `{ t: void*, alloc }`,
   um pedido ainda sem bloco. O bloco nasce quando o endereço é guardado num ponteiro (`coerce`, ou um cast), em
   `Exec.allocate`: o tipo do ponteiro diz o que há nele (`n` elementos, um array se `n > 1`; uma struct). Em
   qualquer outro lugar (conta, printf, linha solta), o pedido dá erro explicado. O bloco é declarado como uma
@@ -196,7 +196,18 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   partir de `state.heapAddr` (`HEAP_START`, longe da pilha). `dropFrom` o mantém em vars quando um bloco ou uma
   função termina. O `free` marca o bloco e os campos com `freed: true` e põe o bloco em `dead` (`freed: true`): ele
   continua em vars para a tela, mas `cellAt`, `recordAt` e `arrayFrom` o pulam, e o acesso dá o erro do ponteiro
-  pendurado. Na tela, a caixa de um ponteiro para o heap diz `→ heap` (ou `→ heap[2]`, `→ liberado`).
+  pendurado. O `realloc` (em `allocate`, com `alloc.old`, o bloco antigo, achado por `heapBlock` com os mesmos erros
+  do `free`) para um tamanho menor só diminui o bloco, no mesmo endereço (`shrink`), e o fim vai para `dead`
+  (`freed: true`), então um ponteiro para lá fica pendurado. Os elementos de um array de structs que sobram se
+  soltam (id com `~`, `parent` que não existe, `freed`), mas não saem de `vars`: tirá-los mudaria as posições que
+  `frameFrom` e os `from` dos blocos guardam. Para um tamanho maior ou igual, fica no lugar (`grow`, o resto é lixo)
+  com 70% de chance, e com 30% vai para um bloco novo (os dois primeiros sorteios sempre ficam no lugar, e o terceiro
+  sempre muda, para a aula mostrar os dois casos logo): copia o que cabe, célula por célula, e libera o antigo
+  (`release`). O sorteio é fixo pelo número do realloc (`reallocMoves(state.reallocs)`), e não usa o `rand()`, para
+  não mudar os números do programa e para desfazer e abrir um arquivo darem o mesmo resultado. Só há sorteio se o
+  bloco é o último do heap (logo depois dele está `heapAddr`) e não é uma struct sozinha que vira array; senão, ele
+  muda sempre. Em todos os casos, o retorno precisa ir para um ponteiro, como no `malloc`. O tipo do ponteiro precisa ser o do bloco antigo, e `realloc(NULL, n)` é um `malloc(n)`.
+  Na tela, a caixa de um ponteiro para o heap diz `→ heap` (ou `→ heap[2]`, `→ liberado`).
   - Na memória, `heapBand` desenha a faixa do heap acima dos quadros (no modo blocos, abaixo do bloco da main), só
     quando há algum bloco, com os blocos lado a lado, por endereço, sem título. Um bloco não tem nome (o endereço)
     nem linha de baixo: o tipo, o endereço e o tamanho ficam na dica (`title`). Uma struct no heap tem o estilo da
