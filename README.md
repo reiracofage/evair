@@ -30,6 +30,11 @@ Abra https://reiracofage.github.io/evair/ ou, com uma cópia do projeto, o `inde
 - `bool` (depois de `#include <stdbool.h>`; `_Bool` funciona sempre), que só aceita `true`, `false`, 0 ou 1. Diferente do C, qualquer outro valor dá erro; a conversão só acontece com cast explícito, como `(bool)42`
 - ponteiros (inclusive `int **pp`), `&`, `*`, `NULL` e aritmética de ponteiros
 - arrays de uma dimensão (`int v[3] = {1, 2, 3};`, `char nome[] = "Ana";`)
+- matrizes, de duas dimensões (`int m[3][4];`, `int m[2][3] = {{1, 2, 3}, {4, 5, 6}};`, `char nomes[5][20] = {"Ana", "Bia"};`), com até 20 linhas e 20 colunas. Na memória, elas aparecem como uma grade, com os índices das colunas em cima e os das linhas à esquerda
+  - `m[i][j]` é um elemento, e `m[i]`, o endereço da linha `i` (como em `scanf("%s", nomes[i])` e `strcpy(nomes[i], "Ana")`)
+  - erros explicados: linha ou coluna fora dos limites (cada uma conferida separadamente), texto maior que a linha, três ou mais dimensões
+  - matrizes de structs (`Ponto m[2][3];`, com `m[i][j].x`), e matrizes como campo de struct (`int notas[3][4];`, com `a.notas[i][j]`)
+  - passadas para funções, com o número de colunas no parâmetro: `int soma(int m[][3], int linhas)`, chamada como `soma(m, 2)`. Dentro da função, `m[i][j]` e `m[i]` funcionam do mesmo jeito, com os mesmos limites, e o número de colunas precisa bater com o da matriz
 - atribuições compostas, `++`/`--`, operadores aritméticos, lógicos e bit a bit, casts e `sizeof`
 - `if`, `else if` e `else`, com ou sem chaves, em uma ou várias linhas, e aninhados
   - a condição precisa ser um booleano, mais estrito que o C: um valor `bool` ou uma comparação (`==`, `!=`, `<`, `<=`, `>`, `>=`), combinados com `&&`, `||` e `!`. `if (x = 5)` e `if (x)` com `x` inteiro dão erro explicado

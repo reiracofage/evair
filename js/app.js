@@ -1276,7 +1276,19 @@
           cell.append(el('span', 'sub', f.target ? '→ ' + f.target : '→ ?'));
         }
       }
-      if (v.isArray) {
+      if (v.cols) {
+        // numa matriz, a célula fica na grade: os índices estão em cima (colunas) e à esquerda (linhas)
+        const r = Math.floor(i / v.cols);
+        const c = i % v.cols;
+        const rows = v.values.length / v.cols;
+        cell.style.gridRow = r + 2;
+        cell.style.gridColumn = c + 2;
+        if (r === 0) cell.classList.add('m-top');
+        if (r === rows - 1) cell.classList.add('m-bottom');
+        if (c === 0) cell.classList.add('m-left');
+        if (c === v.cols - 1) cell.classList.add('m-right');
+        cell.title = cell.title || `${v.name}[${r}][${c}] em ${C.hex(v.addr + i * es)}`;
+      } else if (v.isArray) {
         cell.append(el('span', 'idx', `[${i}]`));
         cell.title = cell.title || `${v.name}[${i}] em ${C.hex(v.addr + i * es)}`;
       }
@@ -1284,9 +1296,26 @@
       if (changed.has(k) && !born) cell.classList.add('is-changed');
       row.append(cell);
     });
+    if (v.cols) {
+      row.classList.add('is-matrix');
+      row.style.gridTemplateColumns = `auto repeat(${v.cols}, auto)`;
+      const rows = v.values.length / v.cols;
+      for (let c = 0; c < v.cols; c++) {
+        const lab = el('span', 'm-idx m-col', `[${c}]`);
+        lab.style.gridRow = 1;
+        lab.style.gridColumn = c + 2;
+        row.append(lab);
+      }
+      for (let r = 0; r < rows; r++) {
+        const lab = el('span', 'm-idx m-row', `[${r}]`);
+        lab.style.gridRow = r + 2;
+        lab.style.gridColumn = 1;
+        row.append(lab);
+      }
+    }
     box.append(row);
 
-    const dims = v.isArray ? `[${v.values.length}]` : '';
+    const dims = v.cols ? `[${v.values.length / v.cols}][${v.cols}]` : v.isArray ? `[${v.values.length}]` : '';
     if (!(v.heap && !v.parent)) box.append(varMeta(v, C.typeName(v.type) + dims, es * v.values.length));
     return box;
   }
@@ -1305,11 +1334,17 @@
     box.dataset.stype = v.type.struct;
     const pool = opt.pool || st.vars;
     const body = el('div', 'struct-body');
+    if (v.cols) {
+      // uma matriz de structs: os elementos numa grade, uma linha da matriz por fileira
+      body.classList.add('is-matrix');
+      body.style.gridTemplateColumns = `repeat(${v.cols}, auto)`;
+    }
     for (const k of pool.filter((x) => x.parent === v.id)) {
       body.append(varBox(st, k, `${key}/${k.label}`, live, { pool, field: true, born: opt.born }));
     }
     box.append(body);
-    if (!opt.field && !v.heap) box.append(varMeta(v, C.typeName(v.type) + (v.isArray ? `[${v.count}]` : ''), C.bytesOf(st, v)));
+    const dims = v.cols ? `[${v.count / v.cols}][${v.cols}]` : v.isArray ? `[${v.count}]` : '';
+    if (!opt.field && !v.heap) box.append(varMeta(v, C.typeName(v.type) + dims, C.bytesOf(st, v)));
     return box;
   }
 
@@ -1344,19 +1379,24 @@
       // logo depois do fim de um array: a seta chega à direita da última célula
       const tx = (src.dataset.past ? b.right + 8 : b.left + b.width / 2) - base.left;
       let sy, ty, d;
-      if (Math.abs(av.top - bv.top) < 24) {
+      // numa matriz, a seta chega na própria célula, e não na borda da caixa, que pode estar longe dela
+      const inGrid = !!dst.closest('.is-matrix');
+      const tv = inGrid ? b : bv;
+      // a célula de uma matriz na altura da origem, ou pouco abaixo: a seta chega por baixo, como na mesma fileira
+      const sameRow = inGrid ? b.top < av.bottom + 40 && b.bottom > av.top : Math.abs(av.top - bv.top) < 24;
+      if (sameRow) {
         // mesma fileira: a seta passa por baixo das caixas
         sy = av.bottom - base.top + 4;
-        ty = bv.bottom - base.top + 4;
+        ty = tv.bottom - base.top + 4;
         const dip = 26 + Math.min(50, Math.abs(tx - sx) * 0.12);
         d = `M${sx},${sy} C${sx},${sy + dip} ${tx},${ty + dip} ${tx},${ty}`;
-      } else if (bv.top > av.bottom) {
+      } else if (tv.top > av.bottom) {
         sy = av.bottom - base.top + 4;
-        ty = bv.top - base.top - 4;
+        ty = tv.top - base.top - 4;
         d = `M${sx},${sy} C${sx},${sy + 50} ${tx},${ty - 50} ${tx},${ty}`;
       } else {
         sy = a.top - base.top - 4;
-        ty = bv.bottom - base.top + 4;
+        ty = tv.bottom - base.top + 4;
         d = `M${sx},${sy} C${sx},${sy - 50} ${tx},${ty + 50} ${tx},${ty}`;
       }
       out += `<circle cx="${sx}" cy="${sy}" r="${toHeap ? 2 : 3}" fill="currentColor"/><path class="${link}" d="${d}" marker-end="url(#${head})"/>`;

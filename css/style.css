@@ -756,6 +756,21 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
 .is-array .cell:only-child { border-radius: 8px; }
 .is-array .cell:not(:first-child) { border-left-color: var(--cell-line); }
 
+/* uma matriz: as células numa grade, com linhas finas por dentro e a borda de fora mais grossa */
+.var-cells.is-matrix { display: grid; }
+.var-cells.is-matrix .cell { border-width: 1px; border-color: var(--cell-line); border-radius: 0; }
+.var-cells.is-matrix .cell.m-top { border-top: 2px solid var(--accent); }
+.var-cells.is-matrix .cell.m-bottom { border-bottom: 2px solid var(--accent); }
+.var-cells.is-matrix .cell.m-left { border-left: 2px solid var(--accent); }
+.var-cells.is-matrix .cell.m-right { border-right: 2px solid var(--accent); }
+.var-cells.is-matrix .cell.m-top.m-left { border-top-left-radius: 8px; }
+.var-cells.is-matrix .cell.m-top.m-right { border-top-right-radius: 8px; }
+.var-cells.is-matrix .cell.m-bottom.m-left { border-bottom-left-radius: 8px; }
+.var-cells.is-matrix .cell.m-bottom.m-right { border-bottom-right-radius: 8px; }
+.m-idx { color: var(--faint); font: 10px var(--mono); align-self: center; justify-self: center; }
+.m-col { padding-bottom: 3px; }
+.m-row { padding-right: 6px; }
+
 .cell .val {
   font: 600 18px/1.1 var(--mono);
   white-space: nowrap;
@@ -803,6 +818,7 @@ code { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; 
   background: color-mix(in srgb, var(--cell) 45%, transparent);
 }
 .is-struct.is-array > .struct-body { padding: 8px; gap: 8px; }
+.struct-body.is-matrix { display: grid; }
 .is-struct.is-array > .struct-body > .is-struct > .struct-body { border-width: 1px; border-color: var(--cell-line); }
 .var.is-field { cursor: inherit; gap: 4px; }
 .var.is-field > .var-name { font-size: 13px; color: var(--muted); }

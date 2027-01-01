@@ -146,11 +146,15 @@
     if (t.base === 'struct') return s.types[t.struct].align;
     return BASE[t.base].size;
   }
-  const pointee = (t) => ({ ...t, ptr: t.ptr - 1 });
-  const pointerTo = (t) => ({ ...t, ptr: t.ptr + 1 });
-  const sameType = (a, b) => a.base === b.base && a.ptr === b.ptr && a.struct === b.struct;
+  // Um ponteiro para as linhas de uma matriz, como o parâmetro int m[][4], tem row: 4 (o número de colunas). No C,
+  // o tipo é int (*)[4]; aqui, ele só serve para m[i][j] e m[i] (veja matrixBase).
+  const withoutRow = ({ row, ...t }) => t;
+  const pointee = (t) => ({ ...withoutRow(t), ptr: t.ptr - 1 });
+  const pointerTo = (t) => ({ ...withoutRow(t), ptr: t.ptr + 1 });
+  const sameType = (a, b) => a.base === b.base && a.ptr === b.ptr && a.struct === b.struct && (a.row || 0) === (b.row || 0);
 
   function typeName(t) {
+    if (t.row) return `${typeName(pointee(t))} (*)[${t.row}]`;
     if (t.base === 'struct') return t.sname + '*'.repeat(t.ptr);
     return (t.unsigned ? 'unsigned ' : '') + t.base + '*'.repeat(t.ptr);
   }
@@ -485,6 +489,14 @@
           this.expect(']', "faltou fechar o [ com ']'");
           type.ptr++;
           isArray = true;
+          if (this.accept('[')) {
+            // uma matriz, int m[][4]: um ponteiro para linhas de 4 colunas. O número de colunas é obrigatório, e é
+            // calculado depois, com as constantes do #define (rowExpr; veja runDefLine)
+            if (this.is(']')) throw new CError(`informe o número de colunas da matriz, como ${pn.v}[][4]`, this.peek().pos);
+            type.rowExpr = this.parseExpr();
+            this.expect(']', "faltou fechar o [ com ']'");
+            if (this.is('[')) throw new CError('só há matrizes de duas dimensões, como m[][4]: três ou mais dimensões não são suportadas', this.peek().pos);
+          }
         }
         if (params.some((p) => p.name === pn.v)) throw new CError(`o parâmetro '${pn.v}' aparece duas vezes`, pn.pos);
         params.push({ name: pn.v, type, isArray, pos: pn.pos });
@@ -584,15 +596,23 @@
         }
         let isArray = false;
         let arrayLen = null;
+        let cols = null; // numa matriz, int m[5][4], o número de colunas
         if (this.accept('[')) {
           isArray = true;
           if (!this.is(']')) arrayLen = this.parseExpr();
           this.expect(']');
-          if (this.is('[')) throw new CError('arrays de várias dimensões ainda não são suportados', this.peek().pos);
+          if (this.is('[')) {
+            const open = this.next();
+            if (this.is(']')) throw new CError(`informe o número de colunas da matriz, como ${nameTok.v}[3][4]`, this.peek().pos);
+            cols = this.parseExpr();
+            this.expect(']', "faltou fechar o [ com ']'");
+            if (this.is('[')) throw new CError('só há matrizes de duas dimensões, como m[3][4]: três ou mais dimensões não são suportadas', this.peek().pos);
+            if (!arrayLen && !(this.is('=') && this.peek(1).v === '{')) throw new CError(`informe o número de linhas da matriz, como ${nameTok.v}[3][4]`, open.pos);
+          }
         }
         let init = null;
         if (this.accept('=')) init = this.is('{') ? this.parseInitList() : this.parseValue();
-        decls.push({ name: nameTok.v, type: { ...base, ptr }, isArray, arrayLen, init, pos: nameTok.pos });
+        decls.push({ name: nameTok.v, type: { ...base, ptr }, isArray, arrayLen, init, pos: nameTok.pos, ...(cols && { cols }) });
       } while (this.accept(','));
       this.expect(';', "faltou o ';' no fim da declaração");
       return { k: 'decl', decls };
@@ -933,7 +953,7 @@
    * ponteiro veio do array (fromArray), e decide.
    */
   function arrayFrom(state, addr, type, arr) {
-    if (!type || type.ptr < 1 || !addr) return null;
+    if (!type || type.ptr < 1 || !addr || type.row) return null; // uma matriz não vira lista
     for (const v of state.vars) {
       if (v.struct || v.freed || !v.isArray || v.type.base !== type.base || v.type.ptr !== type.ptr - 1) continue;
       const es = sizeOf(v.type);
@@ -957,7 +977,20 @@
     v.fromArray = { ...v.fromArray, [idx]: !!arr };
   }
 
+  /**
+   * Quantas células há da célula c até o fim da variável, e o nome desse fim, para os erros de estouro. Numa
+   * matriz, o fim é o da linha: escrever um texto em nomes[0] não pode passar para nomes[1].
+   */
+  function roomOf(c) {
+    if (c.v.cols) {
+      const row = Math.floor(c.idx / c.v.cols);
+      return { room: c.v.cols - (c.idx % c.v.cols), where: `a linha ${c.v.name}[${row}] (${c.v.cols} posições)` };
+    }
+    return { room: c.v.values.length - c.idx, where: c.v.isArray ? `${c.v.name}[${c.v.values.length}]` : c.v.name };
+  }
+
   function cellName(c) {
+    if (c.v.cols) return `${c.v.name}[${Math.floor(c.idx / c.v.cols)}][${c.idx % c.v.cols}]`; // matriz: m[1][2]
     return c.v.isArray ? `${c.v.name}[${c.idx}]` : c.v.name;
   }
 
@@ -1119,6 +1152,7 @@
   /** Uma declaração escrita como no C: int x, No *p. */
   function declText(t, name) {
     const base = t.base === 'struct' ? t.sname : (t.unsigned ? 'unsigned ' : '') + t.base;
+    if (t.row) return `${base} ${'*'.repeat(t.ptr - 1)}${name}[][${t.row}]`; // uma matriz: int m[][4]
     return `${base} ${'*'.repeat(t.ptr)}${name}`;
   }
 
@@ -1648,6 +1682,7 @@
         }
         const def = isStruct(t) && this.s.types[t.struct];
         const f = def && def.fields.find((x) => x.name === n.name);
+        if (f && f.cols) return pointerTo(pointerTo(f.type)); // a.notas[i][j]: como uma matriz
         return f ? (f.isArray ? pointerTo(f.type) : f.type) : null;
       }
       if (n.k === 'call') return n.user && this.s.funcs[n.name] ? this.s.funcs[n.name].ret : null;
@@ -1657,6 +1692,8 @@
         const all = [...this.scope(), ...(this.s.exit && !this.fn ? this.s.exit.names : []),
           ...this.s.ctl.slice(this.ctlFrom).flatMap((f) => f.names || [])];
         const v = all.findLast((v) => v.name === n.name);
+        if (v && v.cols) return pointerTo(pointerTo(v.type)); // m[i] é uma linha (um ponteiro), e m[i][j], um elemento
+        if (v && v.type.row) return pointerTo(v.type); // o parâmetro int m[][4], do mesmo jeito
         return v ? (v.isArray ? pointerTo(v.type) : v.type) : null;
       }
       if (n.k === 'index' || (n.k === 'unary' && n.op === '*')) {
@@ -1680,7 +1717,9 @@
     /** Guarda a posição das constantes de int a = 10; e de a = 10;, mas não as de a = 2 + 2; nem a += 10; */
     noteConsts(st) {
       let values = [];
-      if (st.k === 'decl') values = st.decls.flatMap(({ init }) => (init && init.k === 'list' ? init.items : [init]));
+      // numa matriz, os valores de cada linha também: { {1, 2}, {3, 4} }
+      const items = (e) => (e && e.k === 'list' ? e.items.flatMap((x) => (x.k === 'list' ? x.items : [x])) : [e]);
+      if (st.k === 'decl') values = st.decls.flatMap(({ init }) => items(init));
       else if (st.k === 'expr' && st.e.k === 'assign' && st.e.op === '=') values = [st.e.rhs];
       for (const e of values) {
         if (e && e.lit && !isVarName(this.s, e.lit.name)) this.consts.push({ from: e.lit.from, to: e.lit.to });
@@ -1705,7 +1744,7 @@
           this.notDefine(d.name, d.pos);
           if (names.some((v) => v.name === d.name) || (!top && this.s.vars.some((v) => v.name === d.name))) throw new CError(`a variável '${d.name}' já foi declarada`, d.pos);
           this.checkNames(d.arrayLen);
-          names.push({ name: d.name, type: d.type, isArray: d.isArray });
+          names.push({ name: d.name, type: d.type, isArray: d.isArray, ...(d.cols && { cols: true }) });
           this.checkNames(d.init);
         }
       } else if (n.k === 'var') {
@@ -1718,6 +1757,147 @@
       } else {
         Object.values(n).forEach((x) => this.checkNames(x));
       }
+    }
+
+    /**
+     * Uma matriz, int m[linhas][colunas]: uma variável só, com as linhas uma depois da outra em values, como na
+     * memória do C, e cols, o número de colunas. m[i][j] é a célula i * cols + j (matrixCell).
+     */
+    declareMatrix(d, rows, cols) {
+      const v = isStruct(d.type)
+        ? this.declareStruct({ ...d, init: null }, rows * cols, cols)
+        : this.declare({ ...d, cols: undefined, arrayLen: { k: 'num', v: rows * cols, isFloat: false }, init: null, isMatrix: true });
+      v.cols = cols;
+      if (d.init) this.initMatrix(v, d.init, d.pos);
+      return v;
+    }
+
+    /**
+     * O valor inicial de uma matriz (uma variável ou um campo de struct): com chaves por linha, { {1, 2}, {3, 4} },
+     * com tudo seguido, { 1, 2, 3, 4 }, ou, numa matriz de char, com um texto por linha. Numa matriz de structs,
+     * cada elemento é uma lista: { {{1, 2}, {3, 4}}, ... } por linha, ou { {1, 2}, {3, 4}, ... } seguidos.
+     */
+    initMatrix(v, init, pos) {
+      const cols = v.cols;
+      const elems = v.struct ? kidsOf(this.s, v) : null;
+      const rows = (elems ? elems.length : v.values.length) / cols;
+      const dims = `${v.name}[${rows}][${cols}]`;
+      if (init.k !== 'list') throw new CError(`use chaves para inicializar a matriz ${v.name}, como { {1, 2}, {3, 4} }`, init.pos || pos);
+      const zero = { v: 0, t: INT_T };
+      const set = (k, item) => {
+        if (elems) {
+          if (item) this.initStruct(elems[k], item, pos);
+          else {
+            for (const c of leavesOf(this.s, elems[k])) {
+              c.v.values[c.idx] = convert(0, c.v.type);
+              this.changed.add(cellId(c));
+            }
+          }
+          return;
+        }
+        if (item && item.k === 'list') throw new CError(`chaves demais: cada linha de ${v.name} vai entre chaves uma vez só`, item.pos);
+        this.assignCell({ v, idx: k }, item ? this.eval(item) : zero, pos);
+      };
+      const nested = elems
+        ? init.items.some((it) => it.k === 'list' && it.items.some((x) => x.k === 'list'))
+        : init.items.some((it) => it.k === 'list' || it.k === 'str');
+      if (!nested) {
+        // todos os valores seguidos, linha por linha
+        if (init.items.length > rows * cols) throw new CError(`valores demais para ${dims}`, init.pos);
+        for (let k = 0; k < rows * cols; k++) set(k, init.items[k]);
+        return;
+      }
+      if (init.items.length > rows) throw new CError(`linhas demais para ${dims}`, init.pos);
+      for (let r = 0; r < rows; r++) {
+        const item = init.items[r];
+        if (item && item.k === 'str') {
+          // char nomes[3][10] = {"Ana", "Bia"}: um texto por linha
+          if (elems || v.type.base !== 'char' || v.type.ptr) throw new CError('texto entre aspas só inicializa linhas de matrizes de char', item.pos);
+          if (item.v.length > cols) throw new CError(`o texto "${item.v}" não cabe numa linha de ${v.name}, que tem ${cols} posições`, item.pos);
+          for (let c = 0; c < cols; c++) {
+            v.values[r * cols + c] = c < item.v.length ? convert(item.v.charCodeAt(c), v.type) : 0;
+            this.changed.add(cellId({ v, idx: r * cols + c }));
+          }
+          continue;
+        }
+        if (item && item.k !== 'list') throw new CError(`cada linha de ${v.name} vai entre chaves: { {1, 2}, {3, 4} }`, item.pos);
+        const vals = item ? item.items : [];
+        if (vals.length > cols) throw new CError(`valores demais na linha ${r} de ${v.name}, que tem ${cols} colunas`, item.pos);
+        for (let c = 0; c < cols; c++) set(r * cols + c, vals[c]);
+      }
+    }
+
+    /** O campo de e.campo ou p->campo, se for uma matriz: a variável dele. Sem executar nada se não for. */
+    memberMatrix(n) {
+      let t = this.typeOf(n.e);
+      if (!t) return null;
+      if (n.arrow) {
+        if (t.ptr !== 1) return null;
+        t = pointee(t);
+      }
+      const def = isStruct(t) && this.s.types[t.struct];
+      const f = def && def.fields.find((x) => x.name === n.name);
+      return f && f.cols ? this.member(n) : null;
+    }
+
+    /**
+     * Se a expressão n é o nome de uma matriz, ou de um parâmetro que aponta para uma (int m[][4]): { v, start,
+     * cols, name }, com v a matriz e start a célula onde começa a linha 0. Senão, null.
+     */
+    matrixBase(n) {
+      if (n.k === 'member') {
+        const kid = this.memberMatrix(n);
+        return kid && { v: kid, start: 0, cols: kid.cols, name: kid.name };
+      }
+      if (n.k !== 'var' || this.define(n.name)) return null;
+      const v = this.scope().findLast((x) => x.name === n.name);
+      if (!v) return null;
+      if (v.cols) return { v, start: 0, cols: v.cols, name: v.name };
+      if (!v.type.row || v.isArray) return null;
+      const addr = this.read({ v, idx: 0 }, n.pos);
+      if (addr === 0) throw new CError('acesso por ponteiro NULL (num programa real: segmentation fault)', n.pos);
+      let c = cellAt(this.s, addr);
+      if (v.type.base === 'struct') {
+        // numa matriz de structs, o endereço é o de um elemento, m[i][0]
+        const el = recordAt(this.s, addr, v.type.struct);
+        const arr = el && this.s.vars.find((x) => x.id === el.parent && x.cols);
+        c = arr && { v: arr, idx: kidsOf(this.s, arr).indexOf(el) };
+      }
+      if (!c || c.v.cols !== v.type.row || c.idx % c.v.cols) {
+        throw new CError(`${v.name} não aponta para o começo de uma linha de uma matriz de ${v.type.row} colunas`, n.pos);
+      }
+      return { v: c.v, start: c.idx, cols: c.v.cols, name: v.name };
+    }
+
+    /** m[i][j]: a célula, com os limites de cada dimensão conferidos. forAddress: &m[i][n] é o fim da linha. */
+    matrixCell(b, iNode, jNode, pos, forAddress) {
+      const m = { name: b.name, cols: b.cols };
+      const rows = ((b.v.struct ? b.v.count : b.v.values.length) - b.start) / b.cols;
+      const at = (node, what) => {
+        const r = this.eval(node);
+        if (isPtr(r.t) || isFloatT(r.t)) throw new CError(`o índice d${what} precisa ser um inteiro`, node.pos);
+        return r.v;
+      };
+      const i = at(iNode, 'a linha');
+      const j = at(jNode, 'a coluna');
+      if (i < 0 || i >= rows) throw new CError(`linha ${i} fora dos limites de ${m.name} (linhas válidas: 0 a ${rows - 1})`, pos);
+      if (j < 0 || j > m.cols || (j === m.cols && !forAddress)) {
+        throw new CError(`coluna ${j} fora dos limites de ${m.name} (colunas válidas: 0 a ${m.cols - 1})`, pos);
+      }
+      const idx = b.start + i * m.cols + j;
+      if (!b.v.struct) return { v: b.v, idx };
+      // numa matriz de structs, o elemento (logo depois do fim, com &, só o endereço, como em structIndex)
+      const elems = kidsOf(this.s, b.v);
+      return idx < elems.length ? { v: elems[idx], idx: 0 } : { v: b.v, idx };
+    }
+
+    /** m[i]: o endereço do começo da linha i, como um ponteiro para o primeiro elemento dela. */
+    matrixRow(b, iNode, pos) {
+      const rows = ((b.v.struct ? b.v.count : b.v.values.length) - b.start) / b.cols;
+      const r = this.eval(iNode);
+      if (isPtr(r.t) || isFloatT(r.t)) throw new CError('o índice da linha precisa ser um inteiro', iNode.pos);
+      if (r.v < 0 || r.v >= rows) throw new CError(`linha ${r.v} fora dos limites de ${b.name} (linhas válidas: 0 a ${rows - 1})`, pos);
+      return { v: b.v.addr + (b.start + r.v * b.cols) * this.size(b.v.type), t: pointerTo(b.v.type), arr: true };
     }
 
     /** Uma variável nova não pode ter o nome de uma constante do #define. */
@@ -1847,13 +2027,27 @@
           len = r.v;
         } else if (d.init && d.init.k === 'list') {
           len = d.init.items.length;
+          // int m[][3] = {1, 2, 3, 4}: sem chaves por linha, as linhas são as que os valores enchem
+          if (d.cols && !d.init.items.some((it) => it.k === 'list' || it.k === 'str')) len = -1;
         } else if (d.init && d.init.k === 'str') {
           len = d.init.v.length + 1;
         } else {
           throw new CError(`informe o tamanho do array '${d.name}', como ${d.name}[3]`, d.pos);
         }
-        if (len <= 0) throw new CError('o tamanho do array precisa ser maior que zero', d.pos);
-        if (len > MAX_ARRAY) throw new CError(`use arrays de até ${MAX_ARRAY} posições, para caber na tela`, d.pos);
+        let cols = 0;
+        if (d.cols) {
+          const r = this.eval(d.cols);
+          if (isPtr(r.t) || isFloatT(r.t)) throw new CError('o número de colunas da matriz precisa ser um inteiro', d.pos);
+          cols = r.v;
+          if (cols <= 0) throw new CError('o número de colunas da matriz precisa ser maior que zero', d.pos);
+          if (cols > MAX_ARRAY) throw new CError(`use matrizes de até ${MAX_ARRAY} colunas, para caber na tela`, d.pos);
+          if (len === -1) len = Math.ceil(d.init.items.length / cols);
+        }
+        if (len <= 0) throw new CError(`o ${cols ? 'número de linhas da matriz' : 'tamanho do array'} precisa ser maior que zero`, d.pos);
+        if (len > MAX_ARRAY && !d.isMatrix) {
+          throw new CError(cols ? `use matrizes de até ${MAX_ARRAY} linhas, para caber na tela` : `use arrays de até ${MAX_ARRAY} posições, para caber na tela`, d.pos);
+        }
+        if (cols) return this.declareMatrix(d, len, cols);
       }
 
       if (isStruct(d.type)) return this.declareStruct(d, len);
@@ -1926,7 +2120,7 @@
     }
 
     /** Uma variável struct (ou um array delas): o registro dela e, logo depois, os campos. */
-    declareStruct(d, len) {
+    declareStruct(d, len, cols = 0) {
       const def = this.s.types[d.type.struct];
       const addr = Math.ceil(this.s.nextAddr / def.align) * def.align;
       const owner = {};
@@ -1936,7 +2130,7 @@
         if (c) owner.call = c.id;
       }
       const id = this.newId(d.name);
-      const rec = { name: d.name, id, type: d.type, isArray: d.isArray, addr, values: [], struct: true, count: len, ...owner };
+      const rec = { name: d.name, id, type: d.type, isArray: d.isArray, addr, values: [], struct: true, count: len, ...owner, ...(cols && { cols }) };
       this.s.vars.push(rec);
       if (d.isArray) this.structElements(rec, owner);
       else this.structFields(rec, owner);
@@ -1952,6 +2146,7 @@
       for (const f of this.s.types[r.type.struct].fields) {
         const at = r.addr + f.offset;
         const kid = { name: `${r.name}.${f.name}`, id: `${r.id}.${f.name}`, label: f.name, parent: r.id, type: f.type, isArray: f.isArray, addr: at, ...owner };
+        if (f.cols) kid.cols = f.cols; // um campo matriz: int notas[3][4]
         if (isStruct(f.type)) {
           Object.assign(kid, { values: [], struct: true, count: f.len });
           this.s.vars.push(kid);
@@ -1968,7 +2163,9 @@
     structElements(arr, owner, first = 0) {
       const size = this.size(arr.type);
       for (let i = first; i < arr.count; i++) {
-        const el = { name: `${arr.name}[${i}]`, id: `${arr.id}[${i}]`, label: `[${i}]`, parent: arr.id, type: arr.type,
+        // numa matriz de structs, o elemento é m[1][2]
+        const at = arr.cols ? `[${Math.floor(i / arr.cols)}][${i % arr.cols}]` : `[${i}]`;
+        const el = { name: arr.name + at, id: arr.id + at, label: at, parent: arr.id, type: arr.type,
           isArray: false, addr: arr.addr + i * size, values: [], struct: true, count: 1, ...owner };
         this.s.vars.push(el);
         this.structFields(el, owner);
@@ -1999,7 +2196,8 @@
         if (rec.isArray && item.k !== 'list' && !(item.k === 'var' || item.k === 'call' || item.k === 'member' || item.k === 'index')) {
           throw new CError(`cada elemento de ${rec.name} é uma struct: use chaves, como {{1, 2}, {3, 4}}`, item.pos);
         }
-        if (k.struct) this.initStruct(k, item, pos);
+        if (k.cols) this.initMatrix(k, item, pos);
+        else if (k.struct) this.initStruct(k, item, pos);
         else if (k.isArray) this.initArray(k, item, pos);
         else if (item.k === 'list') throw new CError(`${k.name} não é uma struct nem um array: use um único valor`, item.pos);
         else this.assignCell({ v: k, idx: 0 }, this.eval(item), item.pos);
@@ -2033,7 +2231,7 @@
         if (p.t.ptr !== 1 || p.t.base !== 'struct') throw new CError('o -> serve para ponteiros para struct, como p->x', n.pos);
         rec = this.deref(p.v, p.t, n.pos).v;
       } else {
-        const c = this.lvalue(n.e, true);
+        const c = this.lvalue(n.e, 'member'); // 'member': m[0][3].x não é só um endereço, como &m[0][3]
         const t = c.v.type;
         if (!c.v.struct && t.ptr === 1 && t.base === 'struct') {
           throw new CError(`${exprText(n.e)} é um ponteiro para ${typeName(pointee(t))}: use ->, como ${exprText(n.e)}->${n.name}`, n.pos);
@@ -2085,6 +2283,10 @@
         return { v, idx: 0 };
       }
       if (n.k === 'index') {
+        const m = n.a.k === 'index' && this.matrixBase(n.a.a);
+        if (m) return this.matrixCell(m, n.a.i, n.i, n.pos, forAddress === true);
+        const row = this.matrixBase(n.a);
+        if (row) throw new CError(`${row.name}[i] é uma linha inteira da matriz: para um elemento, use ${row.name}[i][j]`, n.pos);
         const base = this.eval(n.a);
         const i = this.eval(n.i);
         if (!isPtr(base.t)) throw new CError('só dá para usar [ ] em arrays e ponteiros', n.pos);
@@ -2109,6 +2311,7 @@
     }
 
     deref(addr, ptrType, pos) {
+      if (ptrType.row) throw new CError('numa matriz, use m[i][j] para chegar a um elemento, ou m[i] para uma linha', pos);
       if (addr === 0) throw new CError('acesso por ponteiro NULL (num programa real: segmentation fault)', pos);
       const want = pointee(ptrType);
       if (isStruct(want)) {
@@ -2148,16 +2351,22 @@
             return { v: k.v, t: k.t };
           }
           const v = this.find(n.name, n.pos);
+          // a matriz sozinha vira um ponteiro para as linhas dela, como no C: é o que se passa para uma função
+          if (v.cols) return { v: v.addr, t: { ...pointerTo(v.type), row: v.cols }, arr: true };
           if (v.isArray) return { v: v.addr, t: pointerTo(v.type), arr: true }; // o array "vira" ponteiro
           return this.valueOf({ v, idx: 0 }, n.pos);
         }
         case 'member': {
           const kid = this.member(n);
+          if (kid.cols) return { v: kid.addr, t: { ...pointerTo(kid.type), row: kid.cols }, arr: true };
           if (kid.isArray) return { v: kid.addr, t: pointerTo(kid.type), arr: true };
           return this.valueOf({ v: kid, idx: 0 }, n.pos);
         }
-        case 'index':
+        case 'index': {
+          const m = this.matrixBase(n.a);
+          if (m) return this.matrixRow(m, n.i, n.pos); // m[i]: a linha vira um ponteiro, como um array
           return this.valueOf(this.lvalue(n), n.pos);
+        }
         case 'assign': {
           const c = this.lvalue(n.lhs);
           if (c.v.struct && n.op !== '=') throw new CError(`o ${n.op} não funciona com structs: só dá para copiar uma inteira, com =`, n.pos);
@@ -2205,6 +2414,8 @@
         case 'sizeofType':
           return { v: this.size(n.type), t: SIZE_T };
         case 'sizeofExpr': {
+          const m = n.e.k === 'index' && this.matrixBase(n.e.a);
+          if (m) return { v: m.cols * this.size(m.v.type), t: SIZE_T }; // sizeof(m[0]): uma linha
           if (n.e.k === 'var') {
             const v = this.find(n.e.name, n.e.pos);
             return { v: this.bytesOf(v), t: SIZE_T };
@@ -2337,9 +2548,8 @@
     /** Escreve caracteres a partir do endereço r, sem passar do fim da variável. */
     writeChars(r, chars, fn) {
       const start = this.deref(r.v, r.t, r.pos);
-      const room = start.v.values.length - start.idx;
+      const { room, where } = roomOf(start);
       if (chars.length > room) {
-        const where = start.v.isArray ? `${start.v.name}[${start.v.values.length}]` : start.v.name;
         throw new CError(
           `${fn} precisaria escrever ${chars.length} bytes a partir de ${cellName(start)}, mas só cabem ${room} ` +
           `até o fim de ${where}: num programa real, seria um estouro de buffer`, r.pos);
@@ -2732,7 +2942,8 @@
       if (a.k === 'str') throw new CError('o scanf guarda o que lê em variáveis: passe endereços, como &x', a.pos);
       if (a.k === 'var' || (a.k === 'index' && a.a.k === 'var')) {
         const v = this.find(a.k === 'var' ? a.name : a.a.name, a.pos);
-        const isAddr = a.k === 'var' ? v.isArray || isPtr(v.type) : isPtr(v.type) && v.type.ptr > 1;
+        // nomes[i], numa matriz de char, é o endereço de uma linha
+        const isAddr = a.k === 'var' ? v.isArray || isPtr(v.type) : v.cols || (isPtr(v.type) && v.type.ptr > 1);
         if (!isAddr) {
           const shown = a.k === 'var' ? a.name : 'a variável';
           throw new CError(`faltou o &: o scanf precisa do endereço de ${shown}, como &${a.k === 'var' ? a.name : 'v[i]'}`, a.pos);
@@ -2871,10 +3082,9 @@
     /** Guarda caracteres lidos a partir do endereço do argumento, sem passar do fim da variável. */
     storeChars(a, chars, spec, isString) {
       const start = this.deref(a.v, a.t, a.pos);
-      const room = start.v.values.length - start.idx;
+      const { room, where } = roomOf(start);
       if (chars.length > room) {
         const text = chars.join('').replace(/\0$/, '');
-        const where = start.v.isArray ? `${start.v.name}[${start.v.values.length}]` : start.v.name;
         const fix = isString ? `. Use %${room - 1}s para ler no máximo ${room - 1} caracteres` : '';
         throw new CError(
           `"${text}" (${chars.length} bytes${isString ? " com o '\\0'" : ''}) não cabe em ${where}: ` +
@@ -3005,6 +3215,9 @@
     }
 
     binop(op, a, b, pos) {
+      if ((a.t.row || b.t.row) && (op === '+' || op === '-')) {
+        throw new CError('contas com o endereço de uma matriz ainda não são suportadas: use m[i][j], ou m[i] para uma linha', pos);
+      }
       const alloc = (a.alloc || b.alloc);
       if (alloc) throw new CError(`o endereço devolvido pelo ${alloc.fn} precisa ir direto para um ponteiro, como int *p = ${alloc.fn}(...);`, pos);
       if (isStruct(a.t) || isStruct(b.t)) {
@@ -3220,6 +3433,14 @@
       if (need) {
         const h = parser.parseHeader();
         if (!h) throw new CError(`escreva agora o cabeçalho da função ${need}, como ${call.hint}`, lead);
+        for (const x of h.params) {
+          if (!x.type.rowExpr) continue;
+          const r = new Exec(state).eval(x.type.rowExpr);
+          if (isPtr(r.t) || isFloatT(r.t) || r.v <= 0 || r.v > MAX_ARRAY) {
+            throw new CError(`o número de colunas de ${x.name} precisa ser um inteiro de 1 a ${MAX_ARRAY}`, x.pos);
+          }
+          x.type = { ...withoutRowExpr(x.type), row: r.v };
+        }
         checkHeader(h, call);
         for (const x of h.params) {
           const def = Object.hasOwn(state.defines, x.name) && state.defines[x.name];
@@ -3392,6 +3613,7 @@
       if (def.fields.some((f) => f.name === name.v)) throw new CError(`a struct já tem um campo '${name.v}'`, name.pos);
       p.next();
       let len = 1;
+      let cols = 0;
       let isArray = false;
       if (p.accept('[')) {
         isArray = true;
@@ -3402,11 +3624,21 @@
         if (len <= 0) throw new CError('o tamanho do array precisa ser maior que zero', n.pos);
         if (len > MAX_ARRAY) throw new CError(`use arrays de até ${MAX_ARRAY} posições, para caber na tela`, n.pos);
         p.expect(']', "faltou fechar o [ com ']'");
-        if (p.is('[')) throw new CError('arrays de várias dimensões ainda não são suportados', p.peek().pos);
+        if (p.accept('[')) {
+          // uma matriz: int notas[3][4], guardada como as 12 células seguidas, linha por linha
+          const c = p.peek();
+          if (c.k !== 'num' || c.isFloat) throw new CError(`o número de colunas da matriz ${name.v} é um inteiro, como ${name.v}[3][4]`, c.pos);
+          p.next();
+          if (c.v <= 0) throw new CError('o número de colunas da matriz precisa ser maior que zero', c.pos);
+          if (c.v > MAX_ARRAY) throw new CError(`use matrizes de até ${MAX_ARRAY} colunas, para caber na tela`, c.pos);
+          p.expect(']', "faltou fechar o [ com ']'");
+          if (p.is('[')) throw new CError('só há matrizes de duas dimensões, como m[3][4]: três ou mais dimensões não são suportadas', p.peek().pos);
+          cols = c.v;
+        }
       }
       if (p.is('=')) throw new CError('os campos de uma struct não têm valor inicial: o valor vem quando uma variável é declarada', p.peek().pos);
       if (p.is('(')) throw new CError('uma struct guarda dados, e não funções', p.peek().pos);
-      def.fields.push({ name: name.v, type, isArray, len });
+      def.fields.push({ name: name.v, type, isArray, len: len * (cols || 1), ...(cols && { cols }) });
     } while (p.accept(','));
     p.expect(';', "faltou o ';' no fim do campo");
   }
@@ -3473,6 +3705,8 @@
     next.lines++;
     return { ok: true, state: next, created: [], changed: [], printed: '', included: lib };
   }
+
+  const withoutRowExpr = ({ rowExpr, ...t }) => t;
 
   /** Os nomes de variáveis que o programa já declarou, em qualquer função: um #define não pode repeti-los. */
   function declaredNames(state) {

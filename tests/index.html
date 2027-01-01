@@ -891,6 +891,100 @@
         const z = run(['#include <stdlib.h>', 'double *d = calloc(2, sizeof(double));']).state;
         eq(z.vars.find((x) => x.heap).values.join(), '0,0');
       },
+      'matrizes: duas dimensões, com os limites de cada uma'() {
+        const { state } = run(['int m[3][4] = {{1, 2, 3}, {4, 5, 6, 7}};', 'm[2][3] = m[0][1] + 10;', 'int *p = &m[1][2];', 'int s = *p + m[1][3];']);
+        const m = state.vars[0];
+        eq(m.cols, 4);
+        eq(m.values.join(), '1,2,3,0,4,5,6,7,0,0,0,12');
+        eq(val(state, 'p'), 0x1000 + 6 * 4);
+        eq(val(state, 's'), 13);
+        eq(C.formatValue(state, 0x1018, { base: 'int', unsigned: false, ptr: 1 }).target, 'm[1][2]');
+        // sem chaves por linha, e o número de linhas vindo dos valores
+        eq(run(['int a[][2] = {1, 2, 3};']).state.vars[0].values.join(), '1,2,3,0');
+        eq(run(['int a[][2] = {{1}, {2}, {3}};']).state.vars[0].values.length, 6);
+        // cada dimensão até MAX_ARRAY: 20 x 20 vale
+        eq(run(['int g[20][20];']).state.vars[0].values.length, 400);
+        fails([], 'int g[21][2];', 'até 20 linhas');
+        fails([], 'int g[2][21];', 'até 20 colunas');
+        fails([], 'int c[2][3][4];', 'duas dimensões');
+        fails([], 'int c[][];', 'colunas');
+        fails([], 'int c[][3];', 'linhas');
+        fails([], 'int c[2][3] = {{1, 2, 3, 4}};', 'valores demais na linha 0');
+        fails([], 'int c[2][3] = {{1}, {2}, {3}};', 'linhas demais');
+        const pre = ['int m[2][3];'];
+        fails(pre, 'm[2][0] = 1;', 'linha 2 fora dos limites');
+        fails(pre, 'm[0][3] = 1;', 'coluna 3 fora dos limites');
+        fails(pre, 'int k = m[1][1];', 'lixo');
+        fails(pre, 'm[0] = 1;', 'linha inteira');
+        fails(pre, 'int *q = m;', 'int (*)[3]');
+        fails([], 'int f(int m[][3]) {', '');
+        eq(run([...pre, 'int t = sizeof(m);', 'int r = sizeof(m[0]);']).state.vars.slice(1).map((v) => v.values[0]).join(), '24,12');
+        // matriz de char: um texto por linha, e o estouro é o da linha
+        const n = run(['#include <string.h>', 'char nomes[2][4] = {"Ana"};', 'strcpy(nomes[1], "Bia");', ['scanf("%s", nomes[0]);', 'Rui\n']]).state;
+        eq(String.fromCharCode(...n.vars[0].values.slice(0, 3)), 'Rui');
+        eq(String.fromCharCode(...n.vars[0].values.slice(4, 7)), 'Bia');
+        fails(['#include <string.h>', 'char nomes[2][4];'], 'strcpy(nomes[0], "Ivone");', 'a linha nomes[0]');
+      },
+      'matrizes: passadas para funções'() {
+        const prog = ['#define C 3', 'int m[2][C] = {{1, 2, 3}, {4, 5, 6}};', 'int s = soma(m, 2);'];
+        const body = ['int soma(int v[][C], int n) {', 'int t = 0;', 'for (int i = 0; i < n; i++) {', 'for (int j = 0; j < C; j++) {', 't += v[i][j];', '}', '}', 'v[1][2] = 0;', 'return t;', '}'];
+        const { state } = run([...prog, ...body]);
+        eq(val(state, 's'), 21);
+        eq(state.vars.find((v) => v.name === 'm').values[5], 0);
+        // a sugestão do cabeçalho
+        const r = run(prog);
+        eq(C.writing(r.state).hint, 'int soma(int m[][3], int a) {');
+        // o número de colunas precisa bater
+        fails(prog, 'int soma(int v[][4], int n) {', 'int (*)[3]');
+        fails(prog, 'int soma(int *v, int n) {', 'int (*)[3]');
+        fails(prog, 'int soma(int v[][], int n) {', 'colunas');
+        fails(prog, 'int soma(int v[][3][2], int n) {', 'duas dimensões');
+        // linhas e limites dentro da função
+        const pre = ['int m[2][3];', 'f(m);', 'void f(int v[][3]) {'];
+        fails(pre, 'v[2][0] = 1;', 'linha 2 fora dos limites de v');
+        fails(pre, 'v[0][3] = 1;', 'coluna 3 fora');
+        fails(pre, '*v = 1;', 'm[i][j]');
+        fails(pre, 'int *p = v + 1;', 'matriz');
+        eq(run([...pre, 'v[1][1] = 7;', 'int *p = v[1];', '}']).state.vars[0].values[4], 7);
+        // o endereço de uma linha também serve, se não for o começo da matriz
+        eq(run(['int m[3][2] = {0};', 'int *q = m[1];', 'q[1] = 5;', 'int k = m[1][1];']).state.vars.at(-1).values[0], 5);
+      },
+      'matrizes de structs e matrizes como campo de struct'() {
+        const P = ['typedef struct {', 'int x, y;', '} P;'];
+        const { state } = run([...P, 'P m[2][2] = {{{1, 2}, {3, 4}}, {{5, 6}}};', 'm[1][1].y = m[0][1].x + 10;', 'P *q = &m[1][0];', 'int k = q->x;']);
+        const m = state.vars.find((v) => v.name === 'm');
+        eq(m.cols, 2);
+        eq(C.bytesOf(state, m), 32);
+        eq(state.vars.filter((v) => v.parent === m.id).map((v) => v.name).join(), 'm[0][0],m[0][1],m[1][0],m[1][1]');
+        eq(val(state, 'm[1][1].y'), 13);
+        eq(val(state, 'm[1][1].x'), 0);
+        eq(val(state, 'k'), 5);
+        eq(C.formatValue(state, val(state, 'q'), { base: 'struct', struct: 'P', sname: 'P', ptr: 1 }).target, 'm[1][0]');
+        // seguidos, um elemento por vez
+        eq(val(run([...P, 'P a[2][2] = {{1, 2}, {3, 4}, {5, 6}};']).state, 'a[1][0].y'), 6);
+        fails(P, 'P a[2][2] = {{1, 2}, {3, 4}, {5, 6}, {7, 8}, {9, 9}};', 'valores demais');
+        fails([...P, 'P a[2][3];'], 'a[0][3].x = 1;', 'coluna 3 fora');
+        fails([...P, 'P a[2][3];'], 'a[1].x = 1;', 'linha inteira');
+        // passada para uma função
+        const f = run([...P, 'P a[2][3];', 'zera(a);', 'void zera(P v[][3]) {', 'v[1][2].x = 9;', '}']).state;
+        eq(val(f, 'a[1][2].x'), 9);
+
+        // um campo matriz
+        const A = ['struct Aluno {', 'char nome[8];', 'int notas[2][3];', '};'];
+        const s = run([...A, 'struct Aluno a = {"Ana", {{7, 8}, {9}}};', 'a.notas[1][2] = a.notas[0][1] + 1;', 'int *p = a.notas[1];', 'struct Aluno t[2];', 't[1].notas[0][0] = 4;']).state;
+        const notas = s.vars.find((v) => v.name === 'a.notas');
+        eq(notas.cols, 3);
+        eq(notas.values.join(), '7,8,0,9,0,9');
+        eq(C.bytesOf(s, s.vars.find((v) => v.name === 'a')), 32);
+        eq(val(s, 'p'), notas.addr + 12);
+        eq(val(s, 't[1].notas', 0), 4);
+        fails([...A, 'struct Aluno a;'], 'a.notas[2][0] = 1;', 'linha 2 fora dos limites de a.notas');
+        fails(['struct E {'], 'int m[2][3][4];', 'duas dimensões');
+        fails(['struct E {'], 'int m[2][21];', 'até 20 colunas');
+        // uma struct com um campo matriz, dentro de uma matriz de structs
+        const g = run(['typedef struct {', 'int c[2][2];', '} B;', 'B b[2][2];', 'b[1][0].c[1][1] = 3;']).state;
+        eq(val(g, 'b[1][0].c', 3), 3);
+      },
       '#define: só constantes, com nomes que não são de variáveis'() {
         const { state } = run(['#define MAX 5', '#define DOBRO (2 * MAX)', "#define LETRA 'a'", '#define PI 3.14', 'int v[MAX];', 'int d = DOBRO + 1;', 'double r = PI * 2;', 'char c = LETRA;']);
         eq(state.vars[0].values.length, 5);

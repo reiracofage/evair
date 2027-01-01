@@ -99,6 +99,24 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   igual a `MAX_LAPS`: assim, um laço sempre consegue percorrer o array todo. `MAX_VISITS` (5000 passos por
   linha digitada) só protege a página de laços aninhados ou recursões grandes demais. Um erro numa volta diz a linha e a volta, e a
   linha que fecha o laço não é aceita. `do`, `break` e `continue` ainda não existem.
+- Matrizes: `int m[L][C]` (no máximo 2 dimensões, cada uma até `MAX_ARRAY`) é uma variável só (`declareMatrix`),
+  com as `L * C` células em `values`, linha por linha, como na memória do C, e `v.cols = C`. `m[i][j]` é a célula
+  `i * C + j` (`matrixCell`, que confere a linha e a coluna separadamente), e `m[i]` é um ponteiro para o começo da
+  linha (`matrixRow`), como um array.
+  Uma matriz de structs é um array de structs (`declareStruct`) com `cols` no registro, e os elementos se chamam
+  `m[1][2]` (`structElements`); `matrixCell` devolve o elemento. Um campo matriz (`int notas[3][4];`) tem `cols` na
+  definição e na variável do campo, e `len` é `L * C`; `a.notas[i][j]` passa por `memberMatrix`, que olha o tipo antes
+  de executar. O valor inicial das três formas está em `initMatrix`. Na tela, uma matriz de structs é uma grade de
+  elementos (`.struct-body.is-matrix`).
+  O nome sozinho é um ponteiro para as linhas: o tipo ganha `row` (o número de colunas; `typeName` dá `int (*)[3]`,
+  e `sameType` o compara), e serve para passar a matriz a um parâmetro `int m[][3]` (o número de colunas é
+  obrigatório, pode usar `#define`, e é calculado no cabeçalho, de `rowExpr`). Dentro da função, `matrixBase` acha
+  a matriz pelo endereço guardado no parâmetro, e `m[i][j]`/`m[i]` conferem os limites como na matriz. `*m` e
+  contas com esse ponteiro dão erro explicado, e `pointee`/`pointerTo` tiram o `row`. Valor inicial com chaves por linha, tudo seguido
+  (`{1, 2, 3, 4}`) ou um texto por linha numa matriz de char; `int m[][3] = {...}` tira as linhas dos valores.
+  `cellName` dá `m[1][2]`, e os textos (`roomOf`) não passam do fim da linha. Na tela, a caixa é uma grade
+  (`.is-matrix`), com os índices das colunas em cima e os das linhas à esquerda, e a seta de um ponteiro chega na
+  própria célula.
 - O `for` é um `while` (`k: 'while'`, `word: 'for'` na pilha) com início e passo. O início roda quando a linha
   do `for` é digitada; o passo roda no `Exec.loop`, na visita à linha do `for`, antes da condição. As
   variáveis do início têm escopo próprio (`from` e `names` no quadro, como num bloco) e somem quando o laço
