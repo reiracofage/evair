@@ -74,6 +74,11 @@
   // No modo blocos, os ids das chamadas cujo bloco está escondido: só o título (a chamada) aparece.
   // Os ids são a ordem das chamadas, que é sempre a mesma: o interpretador é determinístico.
   const hidden = new Set();
+  // No painel do código, as funções escondidas: só o cabeçalho delas aparece. Só uma função já terminada
+  // de escrever pode ser escondida; a numeração das linhas não muda.
+  const folded = new Set();
+  // e as structs escondidas, pelo nome (o da linha que fecha a definição): só a primeira linha aparece
+  const foldedStructs = new Set();
 
   const current = () => states[states.length - 1];
 
@@ -91,6 +96,18 @@
     // as structs, antes das funções
     const structs = history.flatMap((h, i) => (h.struct ? [{ kind: 'struct', h, i }] : []));
     structs.forEach((it) => { if (it.h.struct.opens) it.starts = true; }); // um espaço antes de cada struct
+    // cada definição terminada, da linha que abre à que fecha: a primeira ganha a setinha que esconde as outras
+    let group = [];
+    for (const it of structs) {
+      if (it.h.struct.opens) group = [];
+      group.push(it);
+      if (it.h.struct.closes && group.length > 1) {
+        const name = it.h.struct.name;
+        group[0].header = name;
+        group[0].closeSrc = it.h.src.trim();
+        group.slice(1).forEach((g) => { g.body = name; });
+      }
+    }
     items.push(...structs);
     if (s) items.push({ kind: 'form' });
     const linesOf = (fn) => history.flatMap((h, i) => (!h.include && !h.struct && h.res.fn === fn ? [{ kind: 'line', h, i }] : []));
@@ -99,6 +116,8 @@
       if (w && w.need && w.caller === fn) items.push(form);
       const own = linesOf(fn);
       if (own.length) own[0].starts = true;
+      if (own.length) own[0].header = fn; // o cabeçalho, com a setinha que esconde a função
+      own.slice(1).forEach((it) => { it.body = fn; });
       items.push(...own);
       if (w && !w.need && w.fn === fn) items.push(form);
     }
@@ -543,6 +562,8 @@
     states.length = 1;
     positions.clear();
     hidden.clear();
+    folded.clear();
+    foldedStructs.clear();
     last = null;
     step = null;
     redo = null;
@@ -630,6 +651,14 @@
     const next = new Map(all.slice(done).reverse().map((v) => [v.line, v]));
     let currentLine = null;
     let formSlot = null;
+    // uma função sendo escrita não pode ficar escondida (desfazer o } dela a abre de novo)
+    const writingFns = new Set(current().defs.map((d) => d.name));
+    for (const fn of folded) if (writingFns.has(fn) || !current().order.includes(fn)) folded.delete(fn);
+    // a linha destacada está dentro de uma função escondida: o destaque vai para o cabeçalho dela
+    const structNames = new Set(items.filter((it) => it.kind === 'struct' && it.header).map((it) => it.header));
+    for (const name of foldedStructs) if (!structNames.has(name)) foldedStructs.delete(name); // desfeita
+    const nowItem = items.find((it) => it.kind === 'line' && it.i === now);
+    const nowFolded = nowItem && nowItem.body && folded.has(nowItem.body) ? nowItem.body : null;
     for (const it of items) {
       if (it.kind === 'form') {
         els.nextno.textContent = it.n;
@@ -645,12 +674,15 @@
       }
       if (it.kind === 'struct') {
         // a definição de uma struct: não executa, só cria o tipo
+        if (it.body && foldedStructs.has(it.body)) continue; // dentro de uma struct escondida
         const { h } = it;
         const li = el('li', 'user struct-line');
         if (it.starts) li.classList.add('starts');
+        if (it.header) li.append(foldToggle(it.header, foldedStructs));
         li.append(el('span', 'lineno', String(it.n)));
         const code = el('code');
         code.innerHTML = highlight(INDENT.repeat(h.struct.indent) + h.src.trim());
+        if (it.header && foldedStructs.has(it.header)) code.append(el('span', 'fold-rest', ` … ${it.closeSrc}`));
         li.append(code);
         if (h.struct.closes) li.append(el('span', 'note', `${h.struct.name} definida`));
         li.title = 'Definição de uma struct: cria um tipo, sem mudar a memória';
@@ -668,9 +700,16 @@
         els.lines.append(li);
         continue;
       }
+      if (it.body && folded.has(it.body)) continue; // dentro de uma função escondida
       const { h, i } = it;
       const li = el('li', h.ignored ? 'user ignored' : 'user');
       if (it.starts) li.classList.add('starts');
+      if (it.header && !writingFns.has(it.header)) li.append(foldToggle(it.header));
+      if (it.header && nowFolded === it.header) {
+        li.classList.add('is-current');
+        li.setAttribute('aria-current', 'step');
+        currentLine = li;
+      }
       // num while, as linhas abaixo da atual ainda vão rodar nesta volta
       const isFuture = !past.has(i) || (i > now && next.has(i));
       const v = (isFuture ? next : past).get(i);
@@ -695,6 +734,7 @@
           : v.state.exit ? 'Esta linha não foi executada: o programa já terminou no return da main'
             : 'Esta linha foi pulada: a condição não permitiu chegar nela';
       }
+      if (it.header && folded.has(it.header)) li.querySelector('code').append(el('span', 'fold-rest', ' … }'));
       if (note) li.append(el('span', 'note', note));
       else if (constsOf(h, shown).length) li.append(el('span', 'note', 'Enter muda o valor'));
       els.lines.append(li);
@@ -714,6 +754,28 @@
       if (line.top < box.top) els.lines.scrollTop -= box.top - line.top + line.height;
       else if (line.bottom > box.bottom) els.lines.scrollTop += line.bottom - box.bottom + line.height;
     }
+  }
+
+  /**
+   * A setinha ao lado do número do cabeçalho de uma função (ou da primeira linha de uma struct, com set =
+   * foldedStructs): esconde o código dela, ou o mostra de novo.
+   */
+  function foldToggle(fn, set = folded) {
+    const shut = set.has(fn);
+    const b = el('button', shut ? 'fold is-folded' : 'fold');
+    b.type = 'button';
+    const what = set === folded ? 'o código' : 'os campos';
+    b.title = shut ? `Mostrar ${what} de ${fn}` : `Esconder ${what} de ${fn}`;
+    b.setAttribute('aria-label', b.title);
+    b.setAttribute('aria-expanded', String(!shut));
+    b.innerHTML = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.5 5 6.5 7.5 3.5"/></svg>';
+    b.addEventListener('mousedown', (e) => e.preventDefault()); // não tira o foco da caixa de digitação
+    b.addEventListener('click', () => {
+      if (shut) set.delete(fn);
+      else set.add(fn);
+      renderLines();
+    });
+    return b;
   }
 
   const visibleChar = (ch) => ({ '\n': "'\\n'", '\t': "'\\t'", ' ': "' '" }[ch] || `'${ch}'`);
@@ -1544,7 +1606,7 @@
   // e o que está na tela (o passo da linha do tempo, o modo, as posições arrastadas...). Ao abrir, as
   // linhas rodam de novo, e a memória volta igual: o interpretador é determinístico, até o rand().
   const FILE_FORMAT = 'evair';
-  const FILE_VERSION = 2; // 2: escondidos
+  const FILE_VERSION = 4; // 2: escondidos; 3: funcoesEscondidas; 4: structsEscondidas
 
   let fileName = 'programa'; // o nome do último arquivo salvo ou aberto, sugerido ao salvar
 
@@ -1566,6 +1628,8 @@
       separado: split,
       posicoes: Object.fromEntries(positions),
       escondidos: [...hidden].sort((a, b) => a - b), // os blocos escondidos no modo blocos
+      funcoesEscondidas: [...folded], // as funções escondidas no painel do código
+      structsEscondidas: [...foldedStructs], // e as structs
     };
     const blob = new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' });
     // Onde há a janela de salvar do sistema (Chrome, Edge), ela pede o nome e a pasta
@@ -1642,6 +1706,10 @@
     for (const [id, p] of Object.entries(data.posicoes || {})) {
       if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) positions.set(id, { x: p.x, y: p.y });
     }
+    folded.clear(); // antes da versão 3, nenhuma função escondida; as que não existem mais, renderLines tira
+    for (const fn of Array.isArray(data.funcoesEscondidas) ? data.funcoesEscondidas : []) if (typeof fn === 'string') folded.add(fn);
+    foldedStructs.clear(); // antes da versão 4, nenhuma struct escondida
+    for (const s of Array.isArray(data.structsEscondidas) ? data.structsEscondidas : []) if (typeof s === 'string') foldedStructs.add(s);
     hidden.clear(); // na versão 1 não há escondidos: tudo aparece
     for (const id of Array.isArray(data.escondidos) ? data.escondidos : []) if (Number.isInteger(id)) hidden.add(id);
     recall = null;

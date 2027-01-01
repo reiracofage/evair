@@ -109,6 +109,14 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   não ser void se o valor é usado, devolver bool se é condição). O tipo devolvido sugerido é o de quem recebe o
   valor (`No *l = f(v);`, `a = f();`, `return f();`, um cast; `wantType`), ou int; se for um ponteiro ou uma struct,
   o cabeçalho precisa devolver exatamente esse tipo. Digitar um cabeçalho solto dá erro.
+- No painel do código, o cabeçalho de uma função já terminada tem uma setinha (`.fold`, `foldToggle`), à esquerda
+  do número, que esconde as outras linhas dela (`folded`, pelo nome da função; `header` e `body` nos itens de
+  `layout`) e põe `… }` depois do cabeçalho. A numeração não muda. Uma função sendo escrita (em `defs`) não tem
+  a setinha, e sai de `folded` se voltar a ser escrita (desfazer o `}`). Se a linha destacada na navegação está
+  escondida, o destaque vai para o cabeçalho. As funções escondidas vão para o arquivo salvo (`funcoesEscondidas`).
+  As structs terminadas, com mais de uma linha, também têm a setinha na primeira linha: escondem as outras
+  (`foldedStructs`, pelo nome da linha que fecha, como `struct Ponto` ou `T`) e mostram `… };` (o texto da linha que
+  fecha). Uma struct desfeita sai de `foldedStructs`, e as escondidas vão para o arquivo (`structsEscondidas`).
 - A função roda enquanto é escrita, com os valores da chamada; um `return` no meio dela termina a chamada,
   e as linhas seguintes ficam "não executada". Ao fechar a função com `}`, a linha pendente termina.
   Uma linha só pode chamar uma função nova. Desfazer tira uma linha por vez.
@@ -248,7 +256,8 @@ projeto: interface, mensagens de erro, README, comentários do código e mensage
   último arquivo salvo ou aberto (`fileName`, "programa" no começo). Salva um arquivo `.evair`, um JSON (`formato: 'evair'`, `versao`) com o que o usuário
   fez, e não a memória: as linhas (`codigo`, e em `entrada` o que o scanf dela leu, o `h.given`), o scanf esperando
   (`esperando`), o texto da caixa (`digitando`), o passo (`passo`, null no fim), o modo, o `separado`, as posições
-  arrastadas e os blocos escondidos (`escondidos`, desde a versão 2). Abrir (`#open`, Ctrl+O) roda as linhas de novo (`replay`, que não altera nada até dar certo) e a
+  arrastadas os blocos escondidos (`escondidos`, desde a versão 2) e as funções escondidas no código (`funcoesEscondidas`,
+  desde a versão 3) e as structs escondidas (`structsEscondidas`, desde a versão 4). Abrir (`#open`, Ctrl+O) roda as linhas de novo (`replay`, que não altera nada até dar certo) e a
   memória volta igual, porque o interpretador é determinístico, até o `rand()`. Se uma linha falhar, nada muda
   e o erro diz qual foi. Ao mudar o formato do arquivo, aumente `FILE_VERSION` e continue abrindo os antigos.
 - A divisa entre o código e a memória (`#divider`) é arrastada com o mouse: ela muda `--code-w` na `.split`,

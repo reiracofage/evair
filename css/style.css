@@ -236,11 +236,32 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 }
 
 .lines li {
+  position: relative;
   display: flex;
   align-items: baseline;
   gap: 16px;
   padding: 0 20px;
 }
+
+/* a setinha à esquerda do número do cabeçalho de uma função: esconde o código dela, ou o mostra */
+.lines .fold {
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  margin-top: -10px; /* no meio do texto, que fica um pouco acima do meio da linha */
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.lines .fold svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s; }
+.lines .fold.is-folded svg { transform: rotate(-90deg); }
+.lines .fold:hover { color: var(--text); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.lines .fold-rest { color: var(--muted); }
 
 /* a última linha executada na memória mostrada, e as que ainda viriam depois dela */
 .lines li.is-current { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 3px 0 var(--accent); }
